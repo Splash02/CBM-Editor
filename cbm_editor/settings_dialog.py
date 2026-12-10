@@ -2161,11 +2161,11 @@ class SettingsDialog(QDialog):
         self.combo_audio_backend = QComboBox()
         self.combo_audio_backend.addItems(["BASS", "FMOD"])
         self.combo_audio_backend.setCurrentText(parent.audio_backend)
-        bass_tooltip = "BASS is the original audio engine used in the editor before v2.0. It is much faster and smoother than FMOD but it calculates offset very differently. On a technical level it is much more accurate compared to FMOD, but using BASS in the editor makes a chart's offset with some audio file types very unpredictable when put into UNBEATABLE."
-        fmod_tooltip = "FMOD is the audio engine UNBEATABLE uses. Using it in the editor will make any chart's offset in the editor perfectly accurate to how UNBEATABLE handles it. It is recommended as the default for this reason."
+        bass_tooltip = "BASS is the default audio engine for CBM Editor."
+        fmod_tooltip = "FMOD is the audio engine used by UNBEATABLE."
         self.combo_audio_backend.setItemData(0, bass_tooltip, Qt.ItemDataRole.ToolTipRole)
         self.combo_audio_backend.setItemData(1, fmod_tooltip, Qt.ItemDataRole.ToolTipRole)
-        self.combo_audio_backend.setToolTip(fmod_tooltip + "\n\n" + bass_tooltip + "\n\nA restart is required for changes to take effect.")
+        self.combo_audio_backend.setToolTip(bass_tooltip + "\n\n" + fmod_tooltip + "\n\nA restart is required for changes to take effect.")
         from .fmod_audio import fmod_available
         if not fmod_available():
             item = self.combo_audio_backend.model().item(1)

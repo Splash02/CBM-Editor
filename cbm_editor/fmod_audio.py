@@ -30,7 +30,6 @@ FMOD_CHANNELCONTROL_DSP_TAIL = -3
 FMOD_OUTPUTTYPE_NOSOUND = 2
 FMOD_INIT_STREAM_FROM_UPDATE = 0x1
 FMOD_INIT_MIX_FROM_UPDATE = 0x2
-MP3_DECODER_DELAY_FRAMES = 529
 
 class FmodError(AudioError):
     pass
@@ -83,44 +82,6 @@ def fmod_available():
         return (path.parent / _platform_key() / entry['filename']).is_file()
     except (AudioError, OSError, ValueError, KeyError):
         return False
-
-def mp3_priming_frames(path):
-    if Path(path).suffix.lower() != '.mp3':
-        return 0
-    try:
-        with open(path, 'rb') as audio:
-            id3 = audio.read(10)
-            if len(id3) == 10 and id3.startswith(b'ID3') and all(b < 128 for b in id3[6:]):
-                tag_size = sum(b << shift for b, shift in zip(id3[6:], (21, 14, 7, 0)))
-                footer_size = 10 if id3[3] == 4 and id3[5] & 0x10 else 0
-                audio.seek(10 + tag_size + footer_size)
-            else:
-                audio.seek(0)
-            frame = audio.read(256)
-    except OSError:
-        return 0
-    if len(frame) < 4 or frame[0] != 0xff or frame[1] & 0xe6 != 0xe2:
-        return 0
-    version = (frame[1] >> 3) & 3
-    rate_index = (frame[2] >> 2) & 3
-    if version == 1 or rate_index == 3:
-        return 0
-    mono = frame[3] >> 6 == 3
-    if version == 3:
-        side_info_size = 17 if mono else 32
-        samples_per_frame = 1152
-    else:
-        side_info_size = 9 if mono else 17
-        samples_per_frame = 576
-    tag = 4 + side_info_size
-    if frame[tag:tag + 4] not in (b'Xing', b'Info'):
-        return MP3_DECODER_DELAY_FRAMES
-    flags = int.from_bytes(frame[tag + 4:tag + 8], 'big')
-    encoder = tag + 8 + sum(size for bit, size in enumerate((4, 4, 100, 4)) if flags & (1 << bit))
-    encoder_delay = 0
-    if len(frame) >= encoder + 24:
-        encoder_delay = int.from_bytes(frame[encoder + 21:encoder + 23], 'big') >> 4
-    return samples_per_frame + encoder_delay + MP3_DECODER_DELAY_FRAMES
 
 def pcm_float(raw, sample_format):
     if sample_format == 1:
@@ -289,11 +250,10 @@ class FmodAudioEngine:
         return handle
 
     def _load(self, cls, path=None, data=None, decode=False, stream=False, prescan=True):
-        start_frame = mp3_priming_frames(path) if stream or decode else 0
         with self._lock:
             handle = self._create_sound(path, data, decode, stream, prescan)
             try:
-                sound = cls(self, handle, path, start_frame) if cls is not FmodSound else cls(self, handle)
+                sound = cls(self, handle, path) if path is not None and cls is not FmodSound else cls(self, handle)
                 (self._sounds if cls is FmodSound else self._streams).add(sound)
                 return sound
             except Exception:
@@ -383,7 +343,7 @@ class FmodChannel:
             self.engine._check(self.engine._Channel_SetPan(self.handle, max(-1.0, min(1.0, float(pan)))), 'Channel_SetPan')
 
 class FmodPcmSound:
-    def __init__(self, engine, handle, start_frame=0):
+    def __init__(self, engine, handle):
         self.engine = engine
         self.handle = handle
         sound_type, sample_format, channels, bits = (ctypes.c_int() for _ in range(4))
@@ -399,8 +359,7 @@ class FmodPcmSound:
             raise FmodError('FMOD returned an unsupported PCM format.')
         length = ctypes.c_uint()
         engine._check(engine._Sound_GetLength(handle, ctypes.byref(length), FMOD_TIMEUNIT_PCM), 'Sound_GetLength')
-        self.start_frame = min(start_frame, int(length.value))
-        self.frame_length = int(length.value) - self.start_frame
+        self.frame_length = int(length.value)
 
     def get_length_ms(self):
         return self.frame_length * 1000.0 / self.sample_rate
@@ -490,8 +449,8 @@ class FmodPlaybackClock:
         return self.position_ms
 
 class FmodMusicStream(FmodPcmSound):
-    def __init__(self, engine, handle, path, start_frame=0):
-        super().__init__(engine, handle, start_frame)
+    def __init__(self, engine, handle, path):
+        super().__init__(engine, handle)
         self.path = Path(path)
         self.volume = 1.0
         self.speed = 1.0
@@ -569,7 +528,7 @@ class FmodMusicStream(FmodPcmSound):
                     voice.stop()
                 self._note_channels.clear()
                 self.engine._check(self.engine._Channel_SetPaused(self.channel.handle, 1), 'Channel_SetPaused')
-                self.engine._check(self.engine._Channel_SetPosition(self.channel.handle, frame + self.start_frame, FMOD_TIMEUNIT_PCM), 'Channel_SetPosition')
+                self.engine._check(self.engine._Channel_SetPosition(self.channel.handle, frame, FMOD_TIMEUNIT_PCM), 'Channel_SetPosition')
                 self._schedule_start()
                 self.engine._check(self.engine._Channel_SetPaused(self.channel.handle, 0), 'Channel_SetPaused')
             self._playback_clock.reset(frame * 1000.0 / self.sample_rate, time.perf_counter())
@@ -586,7 +545,7 @@ class FmodMusicStream(FmodPcmSound):
             try:
                 self.channel.set_volume(self.volume)
                 self.engine._check(self.engine._Channel_SetFrequency(handle, self.original_frequency * self.speed), 'Channel_SetFrequency')
-                self.engine._check(self.engine._Channel_SetPosition(handle, self._position_frame + self.start_frame, FMOD_TIMEUNIT_PCM), 'Channel_SetPosition')
+                self.engine._check(self.engine._Channel_SetPosition(handle, self._position_frame, FMOD_TIMEUNIT_PCM), 'Channel_SetPosition')
                 self._schedule_start()
                 self.engine._check(self.engine._Channel_SetPaused(handle, 0), 'Channel_SetPaused')
                 self._playback_clock.reset(self._position_frame * 1000.0 / self.sample_rate, time.perf_counter())
@@ -617,7 +576,7 @@ class FmodMusicStream(FmodPcmSound):
             if self.channel and self.channel.get_busy():
                 frame = ctypes.c_uint()
                 if self.engine._Channel_GetPosition(self.channel.handle, ctypes.byref(frame), FMOD_TIMEUNIT_PCM) == 0:
-                    self._position_frame = max(0, int(frame.value) - self.start_frame)
+                    self._position_frame = int(frame.value)
             elif self.channel is not None:
                 self._position_frame = self.frame_length
             return self._position_frame * 1000.0 / self.sample_rate
@@ -688,13 +647,11 @@ class FmodMusicStream(FmodPcmSound):
             super().free()
 
 class FmodDecodeStream(FmodPcmSound):
-    def __init__(self, engine, handle, path, start_frame=0):
-        super().__init__(engine, handle, start_frame)
+    def __init__(self, engine, handle, path):
+        super().__init__(engine, handle)
         self.path = Path(path)
         self.finished = False
         self._read_buffer = None
-        if self.start_frame:
-            self.seek_ms(0)
 
     def read_float_frames(self, frame_count):
         with self.engine._lock:
@@ -725,7 +682,7 @@ class FmodDecodeStream(FmodPcmSound):
             if frame >= self.frame_length:
                 self.finished = True
                 return False
-            self.engine._check(self.engine._Sound_SeekData(self.handle, frame + self.start_frame), 'Sound_SeekData')
+            self.engine._check(self.engine._Sound_SeekData(self.handle, frame), 'Sound_SeekData')
             self.finished = False
             return True
 

@@ -385,9 +385,13 @@ class TimelineRenderingMixin:
                 song_len_ms = self.beatmap.metadata.SongLength * 1000 if self.beatmap else 0
             
             offset_ms = self.temp_waveform_offset
+            priming_ms = self.waveform_delay_region_ms()
             
-            bg_start_x = self.audio_ms_to_x(max(0, offset_ms))
-            bg_end_x = self.audio_ms_to_x(max(0, self.visual_to_audio_ms(song_len_ms) + offset_ms))
+            bg_start_x = self.audio_ms_to_x(max(priming_ms, self.waveform_priming_ms + offset_ms))
+            audio_end_ms = self.visual_to_audio_ms(song_len_ms)
+            if self.preview_waveform_priming_ms is not None:
+                audio_end_ms = len(self.waveform_data) * self.waveform_ratio
+            bg_end_x = self.audio_ms_to_x(max(priming_ms, audio_end_ms + offset_ms))
             
             draw_bg_x = max(0, bg_start_x)
             draw_bg_w = min(w, bg_end_x) - draw_bg_x
@@ -415,6 +419,11 @@ class TimelineRenderingMixin:
                     wf_len,
                     view_start,
                 )
+            if priming_ms > 0:
+                delay_start = max(0, self.audio_ms_to_x(0))
+                delay_end = min(w, self.audio_ms_to_x(priming_ms))
+                if delay_end > delay_start:
+                    p.fillRect(QRectF(delay_start, strip_y, delay_end - delay_start, strip_h), QColor(209, 48, 65, 155))
 
         if not self.beatmap:
             return

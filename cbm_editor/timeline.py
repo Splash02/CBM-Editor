@@ -134,6 +134,8 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self.waveform_ratio = 1.0
         self.waveform_loaded_points = 0
         self.temp_waveform_offset = 0
+        self.waveform_priming_ms = 0.0
+        self.preview_waveform_priming_ms = None
         self._waveform_peak_levels = []
         self._waveform_peak_views = []
         self._waveform_peak_signature = None
@@ -3418,6 +3420,11 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         right_index = np.clip(left + 1, 0, len(level) - 1)
         return level[left_index] + (level[right_index] - level[left_index]) * fraction
 
+    def waveform_delay_region_ms(self):
+        if self.preview_waveform_priming_ms is not None:
+            return self.preview_waveform_priming_ms
+        return self.waveform_priming_ms
+
     def get_waveform_values(self, visual_points, wf_len, sample_px_per_ms=None, audio_offset_ms=0.0):
         visual_centers = (visual_points[:-1] + visual_points[1:]) * 0.5
         audio_centers = visual_centers if self._tps_cache_is_identity else visual_centers.copy()
@@ -3443,7 +3450,12 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         centers = (audio_centers - audio_offset_ms) / self.waveform_ratio
         spans = np.maximum(1.0, spans)
         values = np.zeros(centers.size, dtype=np.float32)
-        valid = (audio_centers >= 0) & (centers >= 0) & (centers < wf_len) & (visual_points[1:] > visual_points[:-1])
+        valid = (
+            (audio_centers >= self.waveform_delay_region_ms())
+            & (centers >= self.waveform_priming_ms / self.waveform_ratio)
+            & (centers < wf_len)
+            & (visual_points[1:] > visual_points[:-1])
+        )
         if np.any(valid):
             levels = self.get_waveform_peak_levels(wf_len)
             lod = np.clip(np.log2(spans[valid]), 0, len(levels) - 1)

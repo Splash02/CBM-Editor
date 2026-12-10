@@ -17,8 +17,7 @@ def audio_config_path():
     return root / "CBM_Editor/ChartEditorResources/editor_config.json"
 
 def saved_audio_backend():
-    from .fmod_audio import fmod_available
-    default_backend = "FMOD" if fmod_available() else "BASS"
+    default_backend = "BASS"
     try:
         data = json.loads(audio_config_path().read_text(encoding="utf-8"))
         backend = data.get("settings", {}).get("audio_backend", default_backend)

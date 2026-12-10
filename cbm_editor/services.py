@@ -1,6 +1,7 @@
 from .timeline import *
 from .video import *
 from .network import open_url
+from .bass_audio import MP3_OUTPUT_PRIMING_MS, mp3_priming_ms
 from .update_archives import extract_linux_appimage_archive, extract_windows_executable_archive
 from .versioning import parse_release_tag, release_tag_from_filename, select_available_update
 import html
@@ -178,6 +179,8 @@ class AnimatedSplashScreen(QWidget):
             p.drawText(QRectF(20, 350, 360, 40), Qt.AlignmentFlag.AlignCenter, self.status_text)
 
 class AudioSynchronizerDialog(QDialog):
+    OFFSET_LIMIT_MS = 5000
+
     def paintEvent(self, event):
         if self.property('embedded_popup'):
             window = self.window()
@@ -196,12 +199,19 @@ class AudioSynchronizerDialog(QDialog):
         self.audio_path = audio_path
         self.project_folder = Path(getattr(parent, "project_folder", Path(audio_path).parent))
         self.saved_audio_offset_ms = load_media_settings(self.project_folder)["audio_offset_ms"]
+        self.is_mp3 = Path(audio_path).suffix.lower() == ".mp3"
+        backup_path = self.audio_source_path()
+        source_path = backup_path if backup_path.is_file() else Path(audio_path)
+        self.active_priming_ms = mp3_priming_ms(audio_path)
+        self.source_priming_ms = mp3_priming_ms(source_path)
+        self.preview_waveform_source = backup_path if self.is_mp3 and self.saved_audio_offset_ms and backup_path.is_file() else None
         self.bpm = bpm
         self.offset = offset
         self.metronome_path = metronome_path
         self.playing = False
         self.preview_stream = None
         self.preview_wait_until = 0.0
+        self.preview_seek_ms = 0.0
         self.timeline = parent.timeline if hasattr(parent, 'timeline') else None
         self.save_worker = None
         self.save_temp_path = None
@@ -219,9 +229,13 @@ class AudioSynchronizerDialog(QDialog):
         form = QFormLayout()
         self.spin_delay = QSpinBox()
         self.spin_delay.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.spin_delay.setRange(-5000, 5000)
+        self.spin_delay.setRange(-self.OFFSET_LIMIT_MS, self.OFFSET_LIMIT_MS)
         self.spin_delay.setSuffix(" ms")
         self.spin_delay.setToolTip("Total offset from the original audio. Positive values add silence; negative values cut the beginning.")
+        if self.is_mp3:
+            self.spin_delay.setToolTip(
+                "Negative values trim audio after the red MP3 padding. Positive values add silence after it."
+            )
         self.spin_delay.setValue(self.saved_audio_offset_ms)
         self.spin_delay.valueChanged.connect(self.on_delay_changed)
         form.addRow("Total delay:", self.spin_delay)
@@ -301,11 +315,27 @@ class AudioSynchronizerDialog(QDialog):
 
         self.on_delay_changed()
 
+    def preview_priming_ms(self, delay):
+        if not self.is_mp3:
+            return 0.0
+        if delay == self.saved_audio_offset_ms:
+            return self.active_priming_ms
+        if delay == 0:
+            return self.source_priming_ms
+        return MP3_OUTPUT_PRIMING_MS
+
     def on_delay_changed(self):
         if self.timeline:
-            self.timeline.temp_waveform_offset = (
-                self.spin_delay.value() - self.saved_audio_offset_ms
-            )
+            delay = self.spin_delay.value()
+            offset = delay - self.saved_audio_offset_ms
+            if self.is_mp3:
+                priming_ms = self.preview_priming_ms(delay)
+                self.timeline.preview_waveform_priming_ms = priming_ms
+                if self.preview_waveform_source is not None:
+                    offset = delay + priming_ms - self.source_priming_ms
+                else:
+                    offset += priming_ms - self.active_priming_ms
+            self.timeline.temp_waveform_offset = offset
             self.timeline.update()
         
         if self.playing:
@@ -350,12 +380,12 @@ class AudioSynchronizerDialog(QDialog):
             else:
                 self.preview_stream.stop()
             self.start_time = time.perf_counter() * 1000.0
-            if delay > 0:
-                self.preview_wait_until = self.start_time + delay
-            elif delay < 0:
-                self.preview_stream.play_from_ms(abs(delay))
+            self.preview_seek_ms = self.source_priming_ms + max(0, -delay)
+            preview_wait_ms = self.preview_priming_ms(delay) + max(0, delay)
+            if preview_wait_ms > 0:
+                self.preview_wait_until = self.start_time + preview_wait_ms
             else:
-                self.preview_stream.play_from_ms(0)
+                self.preview_stream.play_from_ms(self.preview_seek_ms)
             
             if self.timeline:
                 start_beats = self.timeline.ms_to_visual_beats(0)
@@ -380,7 +410,7 @@ class AudioSynchronizerDialog(QDialog):
         if self.preview_wait_until > 0.0:
             if now >= self.preview_wait_until:
                 self.preview_wait_until = 0.0
-                self.preview_stream.play_from_ms(0)
+                self.preview_stream.play_from_ms(self.preview_seek_ms)
         elif not self.preview_stream.get_busy():
             self.stop()
             return
@@ -458,8 +488,9 @@ class AudioSynchronizerDialog(QDialog):
             self.save_temp_path,
             output_format=suffix[1:],
             leading_silence_ms=delay if delay > 0 else 0,
-            trim_start_ms=abs(delay) if delay < 0 else 0,
+            trim_start_ms=self.source_priming_ms + max(0, -delay),
             parent=self,
+            preserve_mp3_delay=self.is_mp3,
         )
         self.save_worker.progress_changed.connect(self.on_save_progress)
         self.save_worker.conversion_ready.connect(self.on_save_ready)
@@ -546,6 +577,7 @@ class AudioSynchronizerDialog(QDialog):
         self.release_audio_resources()
         if self.timeline:
             self.timeline.temp_waveform_offset = 0
+            self.timeline.preview_waveform_priming_ms = None
             self.timeline.update()
         host = self.parentWidget()
         if isinstance(host, EmbeddedPopupHost) and not getattr(self, '_embedded_finishing', False):
@@ -559,6 +591,7 @@ class AudioSynchronizerDialog(QDialog):
         self.release_audio_resources()
         if self.timeline:
             self.timeline.temp_waveform_offset = 0
+            self.timeline.preview_waveform_priming_ms = None
             self.timeline.update()
         host = self.parentWidget()
         if isinstance(host, EmbeddedPopupHost) and not getattr(self, '_embedded_finishing', False):
@@ -576,6 +609,7 @@ class AudioSynchronizerDialog(QDialog):
             self.click_sound = None
         if self.timeline:
             self.timeline.temp_waveform_offset = 0
+            self.timeline.preview_waveform_priming_ms = None
             self.timeline.update()
         super().closeEvent(e)
 

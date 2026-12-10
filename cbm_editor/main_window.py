@@ -114,7 +114,10 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.recent_projects = []
         
         self.metronome_active = False
-        self.last_metronome_beat = -1
+        self._metronome_schedule_end_ms = None
+        self._metronome_timing = None
+        self._metronome_voices = []
+        self.last_beat_flash_index = -1
         
         self.visualizer_level = 0.0
         self.audio_analysis_worker = None
@@ -1335,6 +1338,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         return getattr(self, 'ui_volume', 1.0) * getattr(self, 'master_volume', 1.0)
 
     def stop_music_playback(self, release=False):
+        self.reset_metronome_schedule()
         if release:
             self._playback_audio_key = None
         stream = getattr(self, 'current_playback_channel', None)
@@ -3271,6 +3275,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             pass
 
     def load_sounds(self):
+        self.reset_metronome_schedule()
         for sound in list(self.sounds.values()):
             sound.free()
         self.sounds.clear()

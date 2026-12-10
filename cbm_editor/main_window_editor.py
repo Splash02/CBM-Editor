@@ -1,5 +1,6 @@
 from .services import *
 from .install import *
+from .bass_audio import mp3_priming_ms
 import os
 import random
 import sys
@@ -541,26 +542,28 @@ class MainWindowEditorMixin:
         dialog.setStyleSheet(self.styleSheet())
 
         def finished(result):
-            if result == QDialog.DialogCode.Accepted.value:
+            accepted = result == QDialog.DialogCode.Accepted.value
+            if accepted:
                 self.stop_music_playback(release=True)
 
-                self.load_audio(self.current_chart.metadata.AudioFilename)
-                if hasattr(self, 'generate_vis_data'):
-                    self.generate_vis_data(full_path)
+            self.load_audio(self.current_chart.metadata.AudioFilename)
+            if accepted or dialog.preview_waveform_source is not None:
+                self.generate_vis_data(full_path)
+            self.sync_audio_to_time()
 
-                self.sync_audio_to_time()
+            if accepted:
                 self.timeline.temp_waveform_offset = 0
                 self.timeline._force_cache_update = True
                 self.timeline.update_scrollbar()
                 self.timeline.update()
-            else:
-                self.load_audio(self.current_chart.metadata.AudioFilename)
-                self.sync_audio_to_time()
 
         host = EmbeddedPopupHost(self.centralWidget(), shade=False, return_focus=self.timeline)
         self._sync_popup_host = host
         host.closed.connect(lambda: setattr(self, '_sync_popup_host', None))
         host.present(dialog, finished)
+        if dialog.preview_waveform_source is not None:
+            self.generate_vis_data(dialog.preview_waveform_source)
+            dialog.on_delay_changed()
 
     def handle_audio_drop(self, file_path):
         if not self.project_folder:
@@ -1814,7 +1817,66 @@ class MainWindowEditorMixin:
         host.present(dialog, finished)
 
     def toggle_metronome(self, state):
-        self.metronome_active = (state == Qt.CheckState.Checked.value)
+        self.set_metronome_active(state == Qt.CheckState.Checked.value)
+
+    def set_metronome_active(self, active):
+        if self.metronome_active != active:
+            self.metronome_active = active
+            self.reset_metronome_schedule()
+
+    def reset_metronome_schedule(self):
+        for voice in self._metronome_voices:
+            voice.stop()
+        self._metronome_voices.clear()
+        self._metronome_schedule_end_ms = None
+        self._metronome_timing = None
+
+    def schedule_metronome(self, position_ms):
+        if not (self.metronome_active and self.metronome_sound and self.current_chart):
+            return
+        base_bpm = self.current_chart.metadata.BPM
+        if base_bpm <= 0 or getattr(self.timeline, 'dragging_bpm_tag', None):
+            self.reset_metronome_schedule()
+            return
+
+        timing = tuple(
+            (point['time'], point['bpm'] if point['bpm'] > 0 else base_bpm)
+            for point in self.timeline.get_sorted_timing_points()
+        )
+        if timing != self._metronome_timing:
+            self.reset_metronome_schedule()
+            self._metronome_timing = timing
+
+        stream = self.get_note_playback_stream()
+        end_ms = self.get_scheduled_sound_end_ms(stream, position_ms) if stream else position_ms
+        if stream:
+            end_ms = min(end_ms, stream.get_length_ms())
+        last_end_ms = self._metronome_schedule_end_ms
+        start_ms = position_ms
+        if last_end_ms is not None:
+            start_ms = max(math.nextafter(last_end_ms, math.inf), position_ms - 100.0 * self.playback_speed)
+        if end_ms < start_ms:
+            return
+
+        self._metronome_schedule_end_ms = end_ms
+        self._metronome_voices = [voice for voice in self._metronome_voices if voice.get_busy()]
+        segment_index = max(0, bisect.bisect_right(timing, (start_ms, math.inf)) - 1)
+        for index in range(segment_index, len(timing)):
+            anchor_ms, bpm = timing[index]
+            segment_start_ms = max(start_ms, anchor_ms) if index else start_ms
+            if segment_start_ms > end_ms:
+                break
+            next_anchor_ms = timing[index + 1][0] if index + 1 < len(timing) else math.inf
+            interval_ms = 60000.0 / bpm
+            beat_index = math.floor((segment_start_ms - anchor_ms) / interval_ms)
+            beat_ms = anchor_ms + beat_index * interval_ms
+            while beat_ms <= end_ms and beat_ms < next_anchor_ms:
+                if beat_ms >= segment_start_ms:
+                    voice = stream.play_sound_at(self.metronome_sound, beat_ms) if stream else self.metronome_sound.play()
+                    if voice:
+                        self._metronome_voices.append(voice)
+                beat_index += 1
+                beat_ms = anchor_ms + beat_index * interval_ms
 
     def generate_vis_data(self, file_path):
         s_path = str(file_path)
@@ -1832,7 +1894,7 @@ class MainWindowEditorMixin:
         if source_mtime is None:
             source_mtime = os.path.getmtime(source_path)
         key = (os.path.normcase(os.path.abspath(source_path)), source_mtime)
-        if self._audio_analysis_completed_key == key:
+        if self._audio_analysis_completed_key == key and self._audio_analysis_key == key:
             return
         if self.audio_analysis_worker and self.audio_analysis_worker.isRunning():
             if self._audio_analysis_key == key:
@@ -1841,6 +1903,7 @@ class MainWindowEditorMixin:
         self._audio_analysis_key = key
         if hasattr(self, 'timeline'):
             self.timeline.generate_waveform(None)
+            self.timeline.waveform_priming_ms = mp3_priming_ms(source_path)
         worker = AudioAnalysisWorker(source_path, 1.0, self)
         self.audio_analysis_worker = worker
         self.audio_analysis_workers.append(worker)
@@ -1945,6 +2008,8 @@ class MainWindowEditorMixin:
                 self.stop_music_playback(release=not reuse)
                 if reuse:
                     self.current_playback_channel.seek_ms(0.0)
+                elif self.audio_engine.backend_name == "BASS":
+                    self.current_playback_channel = self.audio_engine.load_editor_stream(audio_file)
                 else:
                     self.current_playback_channel = self.audio_engine.load_stream(audio_file)
                 self.current_playback_channel.set_volume(self.get_effective_music_volume())
@@ -2031,7 +2096,8 @@ class MainWindowEditorMixin:
             self.timeline.release_bpm_tag()
             
             self.sync_audio_to_time(force_play=True)
-            self.start_active_hold_sounds()
+            if self.audio_engine.backend_name != "BASS":
+                self.start_active_hold_sounds()
             
             self.is_playing = True
             self.timeline_scrollbar.set_playback_paint_suspended(True)
@@ -2056,13 +2122,27 @@ class MainWindowEditorMixin:
         self.audio_start_ms = 0.0
         self.system_start_tick = 0
         self.last_played_notes.clear()
-        self.last_metronome_beat = -1
+        self.last_beat_flash_index = -1
         if hasattr(self, "video_controller"):
             self.video_controller.pause(0)
         self.timeline.update_scrollbar()
         self.timeline.update()
         self.update_background_playback_timer()
         self.update_fullscreen_idle_present_timer()
+
+    def queue_bass_start_sounds(self, position_ms):
+        self.schedule_metronome(position_ms)
+        self.start_active_hold_sounds()
+        self.check_and_play_notes()
+
+    def start_song_at(self, position_ms):
+        self.reset_metronome_schedule()
+        stream = self.current_playback_channel
+        stream.set_volume(self.get_effective_music_volume())
+        if self.audio_engine.backend_name == "BASS":
+            stream.play_from_ms(position_ms, queue_notes=lambda: self.queue_bass_start_sounds(position_ms))
+        elif stream.play_from_ms(position_ms):
+            self.schedule_metronome(position_ms)
 
     def sync_audio_to_time(self, force_play=False, video_exact=True):
         audio_ms = self.timeline.visual_to_audio_ms(self.timeline.current_time)
@@ -2096,15 +2176,15 @@ class MainWindowEditorMixin:
 
                 self._audio_waiting_for_zero = new_pos_seconds < 0
                 if self.current_playback_channel and new_pos_seconds >= 0:
-                    self.current_playback_channel.set_volume(self.get_effective_music_volume())
-                    self.current_playback_channel.play_from_ms(playback_pos * 1000.0)
+                    self.start_song_at(playback_pos * 1000.0)
 
                 self.system_start_tick = time.perf_counter() * 1000.0
 
                 if self.is_playing:
-                    self.start_active_hold_sounds()
-                    if self.get_note_playback_stream():
-                        self.check_and_play_notes()
+                    if self.audio_engine.backend_name != "BASS" or not self.get_note_playback_stream():
+                        self.start_active_hold_sounds()
+                        if self.get_note_playback_stream():
+                            self.check_and_play_notes()
                     self.timeline.update()
 
             except Exception as e:
@@ -2121,7 +2201,7 @@ class MainWindowEditorMixin:
              beat_interval = 60000.0 / base_bpm
              seg_off = self.timeline.get_segment_offset_visual(self.timeline.current_time)
              current_beat_index = int(math.floor((self.timeline.current_time - seg_off) / beat_interval))
-             self.last_metronome_beat = current_beat_index
+             self.last_beat_flash_index = current_beat_index
              self._last_seg_off = seg_off
         self.update_add_bpm_button_text()
 
@@ -2133,7 +2213,7 @@ class MainWindowEditorMixin:
 
                 audio_start_pos = self.timeline.visual_to_audio_ms(self.audio_start_ms)
                 target_audio_pos = audio_start_pos + (elapsed_real_ms * self.playback_speed)
-                if self.audio_engine.backend_name == "FMOD" and self.current_playback_channel and not self._audio_waiting_for_zero:
+                if self.current_playback_channel and not self._audio_waiting_for_zero:
                     target_audio_pos = self.current_playback_channel.get_playback_position_ms()
 
                 self.timeline.current_time = self.timeline.audio_to_visual_ms(target_audio_pos)
@@ -2146,13 +2226,12 @@ class MainWindowEditorMixin:
                     if audio_pos >= 0:
                         try:
                             t_before = time.perf_counter() * 1000.0
-                            self.current_playback_channel.set_volume(self.get_effective_music_volume())
-                            self.current_playback_channel.play_from_ms(audio_pos)
                             self._audio_waiting_for_zero = False
+                            self.start_song_at(0.0)
                             t_after = time.perf_counter() * 1000.0
                             self.system_start_tick += (t_after - t_before)
-                        except:
-                            pass
+                        except Exception:
+                            self._audio_waiting_for_zero = True
 
                 if not background and now_ticks - self.last_scrollbar_update > 16.0:
                     self.timeline_scrollbar.blockSignals(True)
@@ -2179,6 +2258,9 @@ class MainWindowEditorMixin:
 
             if not self.is_playing and self.sidebar_vis:
                 self.sidebar_vis.set_active(False)
+
+            if self.is_playing and self.metronome_active:
+                self.schedule_metronome(self.timeline.visual_to_audio_ms(self.timeline.current_time))
             
             analysis_enabled = self.visualizer_analysis_enabled()
             sidebar_visualizer_enabled = getattr(self, "sidebar_display_mode", "Visualizer") == "Visualizer"
@@ -2206,20 +2288,15 @@ class MainWindowEditorMixin:
 
                  if not hasattr(self, '_last_seg_off') or seg_off != self._last_seg_off:
                      self._last_seg_off = seg_off
-                     self.last_metronome_beat = -1
+                     self.last_beat_flash_index = -1
 
                  current_beat_index = int(math.floor((self.timeline.current_time - seg_off + 10) / beat_interval))
 
-                 if current_beat_index > self.last_metronome_beat:
-                     if self.metronome_active and self.metronome_sound:
-                         if not getattr(self.timeline, 'dragging_bpm_tag', None):
-                             self.metronome_sound.set_volume(1.0)
-                             self.metronome_sound.play()
-
+                 if current_beat_index > self.last_beat_flash_index:
                      if not background and self.enable_beatflash:
                         self.timeline.beat_flash_intensity = 1.0
 
-                     self.last_metronome_beat = current_beat_index
+                     self.last_beat_flash_index = current_beat_index
 
             if not background and self.timeline.selection_start is not None:
                 self.timeline.update_selection_rect()
@@ -2267,9 +2344,14 @@ class MainWindowEditorMixin:
 
     def get_note_playback_stream(self):
         stream = self.current_playback_channel
-        if self.audio_engine.backend_name == "FMOD" and stream and not self._audio_waiting_for_zero and stream.get_busy():
+        if stream and not self._audio_waiting_for_zero and stream.get_busy():
             return stream
         return None
+
+    def get_scheduled_sound_end_ms(self, stream, position_ms):
+        if self.audio_engine.backend_name == "BASS":
+            return stream.get_note_schedule_end_ms()
+        return position_ms + 100.0 * self.playback_speed
 
     def play_note_sound(self, sound_key, position_ms, end_position_ms=None, offset_ms=0.0):
         stream = self.get_note_playback_stream()
@@ -2283,8 +2365,13 @@ class MainWindowEditorMixin:
             return
         
         current_time = self.timeline.visual_to_audio_ms(self.timeline.current_time)
-        scheduled_playback = self.get_note_playback_stream() is not None
+        stream = self.get_note_playback_stream()
+        scheduled_playback = stream is not None
         hit_window = (100 if scheduled_playback else 40) * self.playback_speed
+        if scheduled_playback:
+            play_through = self.get_scheduled_sound_end_ms(stream, current_time)
+        else:
+            play_through = current_time if self.audio_engine.backend_name == "BASS" else current_time + hit_window
         
         played_sounds_this_tick = {}
         played_sounds_meta_this_tick = {}
@@ -2295,9 +2382,9 @@ class MainWindowEditorMixin:
             obj_id = obj.uid
             head_diff = obj.time - current_time
 
-            if head_diff > hit_window:
+            if obj.time > play_through:
                 break
-            if self.audio_engine.backend_name == "FMOD" and self._audio_waiting_for_zero and obj.time >= 0:
+            if self._audio_waiting_for_zero and obj.time >= 0:
                 break
                 
             if obj.time < current_time - hit_window:
@@ -2305,7 +2392,7 @@ class MainWindowEditorMixin:
                 self.last_played_notes.discard((obj_id, 'head'))
 
             head_key = (obj_id, 'head')
-            if abs(head_diff) <= hit_window and head_key not in self.last_played_notes:
+            if head_diff >= -hit_window and head_key not in self.last_played_notes:
                 sound_key = None
 
                 custom_type = self.timeline.get_custom_type_data(obj) if obj.custom_data is not None else None
@@ -2395,7 +2482,7 @@ class MainWindowEditorMixin:
                 if obj.is_hold or obj.is_screamer or obj.is_brawl_hold or obj.is_spam or obj.is_brawl_spam or self.timeline.is_custom_length(obj):
                     self.active_tails.append(obj)
 
-            if abs(head_diff) <= hit_window:
+            if head_diff >= -hit_window:
                 self.next_note_index = temp_idx + 1
                 self.last_played_notes.discard(head_key)
             
@@ -2407,7 +2494,7 @@ class MainWindowEditorMixin:
             tail_diff = obj.end_time - current_time
             tail_key = (obj_id, 'tail')
 
-            if tail_diff > hit_window:
+            if obj.end_time > play_through:
                 still_active_tails.append(obj)
                 continue
 
@@ -2417,7 +2504,7 @@ class MainWindowEditorMixin:
                 else:
                     self.stop_active_hold_sound(obj_id)
 
-            if abs(tail_diff) <= hit_window and tail_key not in self.last_played_notes:
+            if tail_diff >= -hit_window and tail_key not in self.last_played_notes:
                 if obj.is_brawl_hold:
                     tail_sound_key = SOUND_FILES_MAP['Brawl Knockout'] if getattr(obj, 'is_brawl_hold_knockout', False) else SOUND_FILES_MAP['Brawl Hit']
                 else:
@@ -2633,7 +2720,7 @@ class MainWindowEditorMixin:
                 if hasattr(self, 'chk_metronome') and self.chk_metronome:
                     self.chk_metronome.setChecked(not self.chk_metronome.isChecked())
                 else:
-                    self.metronome_active = not getattr(self, 'metronome_active', False)
+                    self.set_metronome_active(not self.metronome_active)
             e.accept()
         elif e.key() == Qt.Key.Key_Delete or e.key() == Qt.Key.Key_Backspace:
             if self.timeline.selected_objects:

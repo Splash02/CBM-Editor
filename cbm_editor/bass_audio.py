@@ -2,6 +2,7 @@ import ctypes
 from datetime import datetime
 import hashlib
 import json
+import mmap
 import os
 import platform
 import sys
@@ -18,14 +19,18 @@ BASS_CONFIG_UPDATEPERIOD = 1
 BASS_CONFIG_CURVE_VOL = 7
 BASS_CONFIG_CURVE_PAN = 8
 BASS_CONFIG_DEV_BUFFER = 27
+BASS_CONFIG_MP3_OLDGAPS = 68
 BASS_DEVICE_STEREO = 0x8000
 BASS_SAMPLE_FLOAT = 0x100
 BASS_SAMPLE_OVER_POS = 0x20000
 BASS_STREAM_PRESCAN = 0x20000
 BASS_STREAM_DECODE = 0x200000
+BASS_STREAM_AUTOFREE = 0x40000
+BASS_SAMCHAN_STREAM = 2
 BASS_UNICODE = 0x80000000
 BASS_MIXER_END = 0x10000
 BASS_MIXER_NONSTOP = 0x20000
+BASS_MIXER_CHAN_BUFFER = 0x2000
 BASS_MIXER_CHAN_DOWNMIX = 0x400000
 BASS_MIXER_CHAN_NORAMPIN = 0x800000
 BASS_ENCODE_FP_16BIT = 4
@@ -41,6 +46,7 @@ BASS_ACTIVE_STALLED = 2
 BASS_ACTIVE_PAUSED = 3
 BASS_ACTIVE_PAUSED_DEVICE = 4
 BASS_POS_BYTE = 0
+BASS_POS_DECODE = 0x10000000
 BASS_FILE_NAME = 0
 BASS_FILE_MEM = 1
 BASS_DATA_FFT2048 = 0x80000003
@@ -49,6 +55,66 @@ BASS_DATA_FFT_REMOVEDC = 0x40
 BASS_LEVEL_MONO = 1
 BASS_LEVEL_RMS = 4
 BASS_API_VERSION = 0x0204
+MP3_DECODER_DELAY_FRAMES = 529
+MP3_MPEG1_FRAME_SAMPLES = 1152
+LAME_ENCODER_DELAY_FRAMES = 576
+MP3_OUTPUT_SAMPLE_RATE = 44100
+MP3_OUTPUT_PRIMING_MS = (
+    (MP3_MPEG1_FRAME_SAMPLES + LAME_ENCODER_DELAY_FRAMES + MP3_DECODER_DELAY_FRAMES)
+    * 1000.0 / MP3_OUTPUT_SAMPLE_RATE
+)
+
+_file_open_lock = threading.Lock()
+
+
+def _read_mp3_start(audio):
+    start = 0
+    while True:
+        audio.seek(start)
+        header = audio.read(10)
+        if len(header) != 10 or not header.startswith(b'ID3') or any(byte >= 128 for byte in header[6:]):
+            break
+        tag_size = sum(byte << shift for byte, shift in zip(header[6:], (21, 14, 7, 0)))
+        footer_size = 10 if header[3] == 4 and header[5] & 0x10 else 0
+        start += 10 + tag_size + footer_size
+
+    audio.seek(start)
+    frame = audio.read(256)
+    if len(frame) < 4 or frame[0] != 0xff or frame[1] & 0xe6 != 0xe2:
+        return 0, None, 0.0
+    version = (frame[1] >> 3) & 3
+    rate_index = (frame[2] >> 2) & 3
+    if version == 1 or rate_index == 3:
+        return 0, None, 0.0
+    sample_rate = (44100, 48000, 32000)[rate_index] // {0: 4, 2: 2, 3: 1}[version]
+    mono = frame[3] >> 6 == 3
+    side_info = (17 if mono else 32) if version == 3 else (9 if mono else 17)
+    samples_per_frame = MP3_MPEG1_FRAME_SAMPLES if version == 3 else 576
+    tag = 4 + side_info
+    delay = MP3_DECODER_DELAY_FRAMES
+    for offset in (tag, tag + 2):
+        if frame[offset:offset + 4] in (b'Xing', b'Info'):
+            flags = int.from_bytes(frame[offset + 4:offset + 8], 'big')
+            encoder = offset + 8 + sum(size for bit, size in enumerate((4, 4, 100, 4)) if flags & (1 << bit))
+            encoder_delay = 0
+            if len(frame) >= encoder + 24:
+                encoder_delay = int.from_bytes(frame[encoder + 21:encoder + 23], 'big') >> 4
+            delay += samples_per_frame + encoder_delay
+            return start, start + offset, delay * 1000.0 / sample_rate
+    if frame[36:40] == b'VBRI':
+        return start, start + 36, (delay + samples_per_frame) * 1000.0 / sample_rate
+    return start, None, delay * 1000.0 / sample_rate
+
+
+def mp3_priming_ms(path):
+    path = Path(path)
+    if path.suffix.lower() != '.mp3':
+        return 0.0
+    try:
+        with path.open('rb') as audio:
+            return _read_mp3_start(audio)[2]
+    except OSError:
+        return 0.0
 
 ERROR_NAMES = {
     0: "OK",
@@ -249,6 +315,8 @@ class BassAudioEngine:
         lib.BASS_ErrorGetCode.restype = ctypes.c_int
         lib.BASS_SetConfig.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
         lib.BASS_SetConfig.restype = ctypes.c_int
+        lib.BASS_GetConfig.argtypes = [ctypes.c_uint32]
+        lib.BASS_GetConfig.restype = ctypes.c_uint32
         lib.BASS_Init.argtypes = [ctypes.c_int, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
         lib.BASS_Init.restype = ctypes.c_int
         lib.BASS_GetDeviceInfo.argtypes = [ctypes.c_uint32, ctypes.POINTER(BASS_DEVICEINFO)]
@@ -275,6 +343,8 @@ class BassAudioEngine:
         lib.BASS_ChannelStart.restype = ctypes.c_int
         lib.BASS_ChannelStop.argtypes = [ctypes.c_uint32]
         lib.BASS_ChannelStop.restype = ctypes.c_int
+        lib.BASS_ChannelLock.argtypes = [ctypes.c_uint32, ctypes.c_int]
+        lib.BASS_ChannelLock.restype = ctypes.c_int
         lib.BASS_ChannelIsActive.argtypes = [ctypes.c_uint32]
         lib.BASS_ChannelIsActive.restype = ctypes.c_uint32
         lib.BASS_ChannelGetInfo.argtypes = [ctypes.c_uint32, ctypes.POINTER(BASS_CHANNELINFO)]
@@ -364,6 +434,14 @@ class BassAudioEngine:
             ctypes.c_uint64,
         ]
         self._mix.BASS_Mixer_StreamAddChannelEx.restype = ctypes.c_int
+        self._mix.BASS_Mixer_ChannelGetMixer.argtypes = [ctypes.c_uint32]
+        self._mix.BASS_Mixer_ChannelGetMixer.restype = ctypes.c_uint32
+        self._mix.BASS_Mixer_ChannelRemove.argtypes = [ctypes.c_uint32]
+        self._mix.BASS_Mixer_ChannelRemove.restype = ctypes.c_int
+        self._mix.BASS_Mixer_ChannelGetData.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+        self._mix.BASS_Mixer_ChannelGetData.restype = ctypes.c_uint32
+        self._mix.BASS_Mixer_ChannelGetLevelEx.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_float), ctypes.c_float, ctypes.c_uint32]
+        self._mix.BASS_Mixer_ChannelGetLevelEx.restype = ctypes.c_int
         self._enc.BASS_Encode_StartPCMFile.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
         self._enc.BASS_Encode_StartPCMFile.restype = ctypes.c_uint32
         self._enc.BASS_Encode_GetVersion.argtypes = []
@@ -408,7 +486,8 @@ class BassAudioEngine:
     def load_sound(self, path):
         self.initialize()
         keeper, pointer, flags = self._path_pointer(Path(path))
-        handle = int(self._lib.BASS_SampleLoad(BASS_FILE_NAME, pointer, 0, 0, self.max_voices, flags | BASS_SAMPLE_OVER_POS))
+        with _file_open_lock:
+            handle = int(self._lib.BASS_SampleLoad(BASS_FILE_NAME, pointer, 0, 0, self.max_voices, flags | BASS_SAMPLE_OVER_POS))
         if not handle:
             raise BassError("BASS_SampleLoad", self._error_code(), str(path))
         sound = BassSound(self, handle)
@@ -422,7 +501,8 @@ class BassAudioEngine:
         if not payload:
             raise BassError("BASS_SampleLoad(memory)", detail="empty payload")
         buffer = ctypes.create_string_buffer(payload)
-        handle = int(self._lib.BASS_SampleLoad(BASS_FILE_MEM, ctypes.cast(buffer, ctypes.c_void_p), 0, len(payload), self.max_voices, BASS_SAMPLE_OVER_POS))
+        with _file_open_lock:
+            handle = int(self._lib.BASS_SampleLoad(BASS_FILE_MEM, ctypes.cast(buffer, ctypes.c_void_p), 0, len(payload), self.max_voices, BASS_SAMPLE_OVER_POS))
         if not handle:
             raise BassError("BASS_SampleLoad(memory)", self._error_code())
         sound = BassSound(self, handle)
@@ -431,36 +511,55 @@ class BassAudioEngine:
         return sound
 
     def load_stream(self, path, prescan=True):
-        self.initialize()
-        keeper, pointer, flags = self._path_pointer(Path(path))
-        stream_flags = flags | (BASS_STREAM_PRESCAN if prescan else 0)
-        handle = int(self._lib.BASS_StreamCreateFile(BASS_FILE_NAME, pointer, 0, 0, stream_flags))
-        if not handle:
-            raise BassError("BASS_StreamCreateFile", self._error_code(), str(path))
-        stream = BassMusicStream(self, handle, Path(path))
-        with self._lock:
-            self._streams.add(stream)
-        return stream
+        return self._load_file_stream(BassMusicStream, path, BASS_STREAM_PRESCAN if prescan else 0, True)
+
+    def load_editor_stream(self, path):
+        flags = BASS_STREAM_PRESCAN | BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT
+        return self._load_file_stream(BassEditorStream, path, flags, True)
 
     def load_decode_stream(self, path, prescan=False):
-        self.initialize()
-        keeper, pointer, flags = self._path_pointer(Path(path))
-        stream_flags = flags | BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT
+        stream_flags = BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT
         if prescan:
             stream_flags |= BASS_STREAM_PRESCAN
-        handle = int(self._lib.BASS_StreamCreateFile(
-            BASS_FILE_NAME,
-            pointer,
-            0,
-            0,
-            stream_flags
-        ))
-        if not handle:
-            raise BassError("BASS_StreamCreateFile(decode)", self._error_code(), str(path))
-        stream = BassDecodeStream(self, handle, Path(path))
+        return self._load_file_stream(BassDecodeStream, path, stream_flags, True)
+
+    def _load_file_stream(self, stream_type, path, flags, preserve_mp3_delay):
+        self.initialize()
+        path = Path(path)
         with self._lock:
+            data = None
+            handle = 0
+            try:
+                with _file_open_lock:
+                    if preserve_mp3_delay and path.suffix.lower() == '.mp3':
+                        with path.open('rb') as audio:
+                            data = mmap.mmap(audio.fileno(), 0, access=mmap.ACCESS_COPY)
+                            start, gapless_tag, _ = _read_mp3_start(audio)
+                        if gapless_tag is not None:
+                            data[gapless_tag:gapless_tag + 4] = bytes(4)
+                        pointer = ctypes.addressof(ctypes.c_ubyte.from_buffer(data, start))
+                        old_gaps = self._lib.BASS_GetConfig(BASS_CONFIG_MP3_OLDGAPS)
+                        self._check(self._lib.BASS_SetConfig(BASS_CONFIG_MP3_OLDGAPS, 1), "BASS_SetConfig(MP3_OLDGAPS)")
+                        try:
+                            handle = int(self._lib.BASS_StreamCreateFile(BASS_FILE_MEM, pointer, 0, len(data) - start, flags))
+                            if not handle:
+                                raise BassError("BASS_StreamCreateFile", self._error_code(), str(path))
+                        finally:
+                            self._lib.BASS_SetConfig(BASS_CONFIG_MP3_OLDGAPS, old_gaps)
+                    else:
+                        keeper, pointer, path_flags = self._path_pointer(path)
+                        handle = int(self._lib.BASS_StreamCreateFile(BASS_FILE_NAME, pointer, 0, 0, flags | path_flags))
+                        if not handle:
+                            raise BassError("BASS_StreamCreateFile", self._error_code(), str(path))
+                stream = stream_type(self, handle, path, data)
+            except Exception:
+                if handle:
+                    self._lib.BASS_StreamFree(handle)
+                if data is not None:
+                    data.close()
+                raise
             self._streams.add(stream)
-        return stream
+            return stream
 
     def convert_audio(
         self,
@@ -473,6 +572,7 @@ class BassAudioEngine:
         trim_start_ms=0,
         target_sample_rate=None,
         target_channels=None,
+        preserve_mp3_delay=False,
     ):
         self.initialize()
         source_path = Path(source_path)
@@ -491,8 +591,11 @@ class BassAudioEngine:
                 progress_callback(int(value))
 
         try:
-            source = self.load_decode_stream(source_path)
-            sample_rate = 44100 if output_format == "mp3" else int(target_sample_rate or source.sample_rate)
+            flags = BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT
+            if preserve_mp3_delay:
+                flags |= BASS_STREAM_PRESCAN
+            source = self._load_file_stream(BassDecodeStream, source_path, flags, preserve_mp3_delay)
+            sample_rate = MP3_OUTPUT_SAMPLE_RATE if output_format == "mp3" else int(target_sample_rate or source.sample_rate)
             channels = 2 if output_format == "mp3" else int(target_channels or min(2, source.channels))
             sample_rate = max(8000, sample_rate)
             channels = max(1, min(2, channels))
@@ -747,15 +850,27 @@ class BassSound:
         self.handle = 0
         self.engine._sounds.discard(self)
 
+class BassMixerVoice(BassChannel):
+    def get_busy(self):
+        return bool(self.handle and self.engine._mix and self.engine._mix.BASS_Mixer_ChannelGetMixer(self.handle))
+
+    def stop(self):
+        if self.handle and self.engine._mix is not None:
+            self.engine._mix.BASS_Mixer_ChannelRemove(self.handle)
+            self.handle = 0
+
 class BassMusicStream:
-    def __init__(self, engine, handle, path):
+    def __init__(self, engine, handle, path, mapped_file=None):
         self.engine = engine
         self.handle = int(handle)
         self.path = Path(path)
+        self._mapped_file = mapped_file
         self.volume = 1.0
         self._fft_buffer = (ctypes.c_float * 1024)()
         self._rms_level = ctypes.c_float()
         self._visualizer_lock = threading.Lock()
+        self._get_sample_data = self.engine._lib.BASS_ChannelGetData
+        self._get_sample_level = self.engine._lib.BASS_ChannelGetLevelEx
         frequency = ctypes.c_float()
         self.engine._check(
             self.engine._lib.BASS_ChannelGetAttribute(self.handle, BASS_ATTRIB_FREQ, ctypes.byref(frequency)),
@@ -787,7 +902,7 @@ class BassMusicStream:
     def get_fft(self):
         if not self.handle or self.engine._lib is None:
             return None
-        result = int(self.engine._lib.BASS_ChannelGetData(
+        result = int(self._get_sample_data(
             self.handle,
             ctypes.cast(self._fft_buffer, ctypes.c_void_p),
             BASS_DATA_FFT2048 | BASS_DATA_FFT_NOWINDOW | BASS_DATA_FFT_REMOVEDC
@@ -799,7 +914,7 @@ class BassMusicStream:
     def get_rms_level(self, duration=0.031):
         if not self.handle or self.engine._lib is None:
             return 0.0
-        result = self.engine._lib.BASS_ChannelGetLevelEx(
+        result = self._get_sample_level(
             self.handle,
             ctypes.byref(self._rms_level),
             ctypes.c_float(max(0.001, float(duration))),
@@ -813,7 +928,7 @@ class BassMusicStream:
         with self._visualizer_lock:
             if not self.handle or self.engine._lib is None:
                 return None
-            fft_result = int(self.engine._lib.BASS_ChannelGetData(
+            fft_result = int(self._get_sample_data(
                 self.handle,
                 ctypes.cast(self._fft_buffer, ctypes.c_void_p),
                 BASS_DATA_FFT2048 | BASS_DATA_FFT_NOWINDOW | BASS_DATA_FFT_REMOVEDC
@@ -822,7 +937,7 @@ class BassMusicStream:
                 return None
             rms = 0.0
             if include_rms:
-                level_result = self.engine._lib.BASS_ChannelGetLevelEx(
+                level_result = self._get_sample_level(
                     self.handle,
                     ctypes.byref(self._rms_level),
                     ctypes.c_float(max(0.001, float(duration))),
@@ -880,15 +995,153 @@ class BassMusicStream:
             if self.engine._lib is not None:
                 self.engine._lib.BASS_StreamFree(self.handle)
             self.handle = 0
+            if self._mapped_file is not None:
+                self._mapped_file.close()
+                self._mapped_file = None
             self._fft_buffer = None
             self._rms_level = None
             self.engine._streams.discard(self)
 
+class BassEditorStream(BassMusicStream):
+    def __init__(self, engine, handle, path, mapped_file=None):
+        super().__init__(engine, handle, path, mapped_file)
+        self.mixer_handle = int(engine._mix.BASS_Mixer_StreamCreate(
+            int(self.original_frequency), 2, BASS_SAMPLE_FLOAT | BASS_MIXER_NONSTOP,
+        ))
+        engine._check(self.mixer_handle, "BASS_Mixer_StreamCreate")
+        self._get_sample_data = engine._mix.BASS_Mixer_ChannelGetData
+        self._get_sample_level = engine._mix.BASS_Mixer_ChannelGetLevelEx
+        self._ready_to_mix = False
+        self._voices = []
+        self._song_start_ms = 0.0
+        self._speed = 1.0
+
+    def set_speed(self, speed):
+        super().set_speed(speed)
+        self._speed = float(speed)
+
+    def seek_ms(self, position_ms):
+        self.stop()
+        if not super().seek_ms(position_ms):
+            return False
+        self._song_start_ms = super().get_position_ms()
+        return True
+
+    def play_from_ms(self, position_ms=0.0, *, queue_notes=None):
+        if not self.seek_ms(position_ms):
+            return False
+        engine = self.engine
+        engine._check(engine._lib.BASS_ChannelSetPosition(self.mixer_handle, 0, BASS_POS_BYTE), "BASS_ChannelSetPosition(mixer)")
+        engine._check(engine._mix.BASS_Mixer_StreamAddChannelEx(
+            self.mixer_handle, self.handle,
+            BASS_MIXER_CHAN_BUFFER | BASS_MIXER_CHAN_DOWNMIX | BASS_MIXER_CHAN_NORAMPIN,
+            0, 0,
+        ), "BASS_Mixer_StreamAddChannelEx(music)")
+        self._ready_to_mix = True
+        try:
+            if queue_notes:
+                queue_notes()
+            engine._check(engine._lib.BASS_ChannelPlay(self.mixer_handle, 0), "BASS_ChannelPlay(mixer)")
+        except Exception:
+            self.stop()
+            raise
+        finally:
+            self._ready_to_mix = False
+        return True
+
+    def get_busy(self):
+        return self._ready_to_mix or bool(self.mixer_handle and self.engine._lib.BASS_ChannelIsActive(self.mixer_handle))
+
+    def _song_position_ms(self, mode):
+        if self._ready_to_mix or not self.mixer_handle:
+            return self._song_start_ms
+        position = self.engine._lib.BASS_ChannelGetPosition(self.mixer_handle, mode)
+        if position == 0xFFFFFFFFFFFFFFFF:
+            return self._song_start_ms
+        seconds = self.engine._lib.BASS_ChannelBytes2Seconds(self.mixer_handle, position)
+        return self._song_start_ms + seconds * 1000.0 * self._speed
+
+    def get_position_ms(self):
+        return min(self.get_length_ms(), self._song_position_ms(BASS_POS_BYTE))
+
+    def get_playback_position_ms(self):
+        return self.get_position_ms()
+
+    def get_note_schedule_end_ms(self):
+        return self._song_position_ms(BASS_POS_BYTE | BASS_POS_DECODE) + 60.0 * self._speed
+
+    def play_sound_at(self, sound, position_ms, end_position_ms=None, offset_ms=0.0):
+        if not sound.handle or not self.get_busy():
+            return None
+        engine = self.engine
+        lib = engine._lib
+        self._voices = [voice for voice in self._voices if voice.get_busy()]
+        handle = int(lib.BASS_SampleGetChannel(sound.handle, BASS_SAMCHAN_STREAM | BASS_STREAM_DECODE))
+        if not handle:
+            return None
+        voice = BassMixerVoice(engine, handle)
+        added = False
+        try:
+            voice.set_volume_pan(sound.volume)
+            if sound.pitch_ratio != 1.0:
+                frequency = ctypes.c_float()
+                engine._check(lib.BASS_ChannelGetAttribute(handle, BASS_ATTRIB_FREQ, ctypes.byref(frequency)), "BASS_ChannelGetAttribute(FREQ)")
+                engine._check(lib.BASS_ChannelSetAttribute(handle, BASS_ATTRIB_FREQ, frequency.value * sound.pitch_ratio), "BASS_ChannelSetAttribute(FREQ)")
+
+            engine._check(lib.BASS_ChannelLock(self.mixer_handle, 1), "BASS_ChannelLock")
+            try:
+                decoded_ms = self._song_position_ms(BASS_POS_BYTE | BASS_POS_DECODE)
+                start_ms = max(position_ms, decoded_ms)
+                skip_ms = offset_ms + (start_ms - position_ms) / self._speed * sound.pitch_ratio
+                if skip_ms > 0:
+                    skip = lib.BASS_ChannelSeconds2Bytes(handle, skip_ms / 1000.0)
+                    if not lib.BASS_ChannelSetPosition(handle, skip, BASS_POS_BYTE):
+                        return None
+                start = lib.BASS_ChannelSeconds2Bytes(self.mixer_handle, (start_ms - decoded_ms) / (1000.0 * self._speed))
+                length = 0
+                if end_position_ms is not None:
+                    remaining = (end_position_ms - start_ms) / (1000.0 * self._speed)
+                    if remaining <= 0.0:
+                        return None
+                    length = lib.BASS_ChannelSeconds2Bytes(self.mixer_handle, remaining)
+                    if not length:
+                        return None
+                flags = BASS_STREAM_AUTOFREE | BASS_MIXER_CHAN_DOWNMIX | BASS_MIXER_CHAN_NORAMPIN
+                engine._check(engine._mix.BASS_Mixer_StreamAddChannelEx(
+                    self.mixer_handle, handle, flags, start, length,
+                ), "BASS_Mixer_StreamAddChannelEx(hitsound)")
+                added = True
+            finally:
+                lib.BASS_ChannelLock(self.mixer_handle, 0)
+        finally:
+            if not added:
+                lib.BASS_StreamFree(handle)
+        self._voices.append(voice)
+        return voice
+
+    def stop(self):
+        self._ready_to_mix = False
+        if not self.mixer_handle or self.engine._lib is None:
+            return
+        self.engine._lib.BASS_ChannelStop(self.mixer_handle)
+        self.engine._mix.BASS_Mixer_ChannelRemove(self.handle)
+        for voice in self._voices:
+            voice.stop()
+        self._voices.clear()
+
+    def free(self):
+        if self.mixer_handle:
+            self.stop()
+            self.engine._lib.BASS_StreamFree(self.mixer_handle)
+            self.mixer_handle = 0
+        super().free()
+
 class BassDecodeStream:
-    def __init__(self, engine, handle, path):
+    def __init__(self, engine, handle, path, mapped_file=None):
         self.engine = engine
         self.handle = int(handle)
         self.path = Path(path)
+        self._mapped_file = mapped_file
         info = BASS_CHANNELINFO()
         self.engine._check(
             self.engine._lib.BASS_ChannelGetInfo(self.handle, ctypes.byref(info)),
@@ -939,6 +1192,9 @@ class BassDecodeStream:
         if self.engine._lib is not None:
             self.engine._lib.BASS_StreamFree(self.handle)
         self.handle = 0
+        if self._mapped_file is not None:
+            self._mapped_file.close()
+            self._mapped_file = None
         self._float_buffer = None
         self._float_buffer_type = None
         self._float_buffer_size = 0

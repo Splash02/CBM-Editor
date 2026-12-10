@@ -308,6 +308,8 @@ class AudioConversionWorker(QThread):
         target_sample_rate=None,
         target_channels=None,
         parent=None,
+        *,
+        preserve_mp3_delay=False,
     ):
         super().__init__(parent)
         self.source_path = str(source_path)
@@ -317,6 +319,7 @@ class AudioConversionWorker(QThread):
         self.trim_start_ms = float(trim_start_ms)
         self.target_sample_rate = target_sample_rate
         self.target_channels = target_channels
+        self.preserve_mp3_delay = preserve_mp3_delay
 
     def run(self):
         try:
@@ -330,6 +333,7 @@ class AudioConversionWorker(QThread):
                 trim_start_ms=self.trim_start_ms,
                 target_sample_rate=self.target_sample_rate,
                 target_channels=self.target_channels,
+                preserve_mp3_delay=self.preserve_mp3_delay,
             )
             if not self.isInterruptionRequested():
                 self.conversion_ready.emit(self.output_path, result)
