@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import QGraphicsOpacityEffect, QStyle, QStyleOptionTab, QSt
 register_shared_globals(globals())
 
 class TimelineInteractionMixin:
-    def get_object_at_pos(self, pos, tolerance=30):
+    def get_object_at_pos(self, pos, tolerance=30, prefer_event_order=False):
         if not self.beatmap:
             return None, None
         
@@ -48,7 +48,13 @@ class TimelineInteractionMixin:
                 dy = center_y - pos.y()
                 dx = x - pos.x()
                 dist = (dx*dx + dy*dy) ** 0.5
-                if dist < tolerance and dist < min_dist:
+                prefer_event = (
+                    prefer_event_order
+                    and obj.is_event and not obj.is_toggle_center
+                    and closest_obj is not None and closest_obj.is_freestyle
+                    and obj.time == closest_obj.time
+                )
+                if dist < tolerance and (dist < min_dist or prefer_event):
                     min_dist = dist
                     closest_obj = obj
                     click_type = 'head'
@@ -1059,11 +1065,12 @@ class TimelineInteractionMixin:
                 self.update()
                 return
 
-            to_remove, _ = self.get_object_at_pos(e.pos(), tolerance=40)
+            pk = self.pressed_keys | getattr(self.editor, 'pressed_keys', set())
+            modify_order = check_modifier(e.modifiers(), getattr(self.editor, 'current_keybinds', DEFAULT_KEYBINDS).get("modify_note_modifier", "Ctrl"), pk)
+            to_remove, _ = self.get_object_at_pos(e.pos(), tolerance=40, prefer_event_order=modify_order)
             
             if to_remove:
-                pk = self.pressed_keys | getattr(self.editor, 'pressed_keys', set())
-                if check_modifier(e.modifiers(), getattr(self.editor, 'current_keybinds', DEFAULT_KEYBINDS).get("modify_note_modifier", "Ctrl"), pk):
+                if modify_order:
                     if to_remove.is_event and not to_remove.is_toggle_center:
                         self.save_undo_state()
                         

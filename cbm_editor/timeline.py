@@ -690,7 +690,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
             self._fast_note_times = {
                 o.time
                 for o in self._cached_all_objs
-                if not o.is_event and not o.is_spike and o.custom_data is None
+                if not o.is_event and o.custom_data is None
             }
             self._cached_event_tc_values_np = np.fromiter(
                 (-1 if o.tc_is_blue is None else (1 if o.tc_is_blue else 0) for o in self._cached_events),
@@ -1028,7 +1028,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         for changed_time in changed_times:
             start_index = bisect.bisect_left(object_times, changed_time)
             end_index = bisect.bisect_right(object_times, changed_time, start_index)
-            if any(not obj.is_event and not obj.is_spike and obj.custom_data is None for obj in objects[start_index:end_index]):
+            if any(not obj.is_event and obj.custom_data is None for obj in objects[start_index:end_index]):
                 self._fast_note_times.add(changed_time)
             else:
                 self._fast_note_times.discard(changed_time)

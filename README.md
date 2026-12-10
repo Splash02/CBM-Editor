@@ -31,7 +31,7 @@
 ## Download
 
 > [!TIP]
-> **“What is a GitHub? Just take me to the download.”**
+> **“What is a GitHub? Just take me to the downloads”**
 >
 > **[Download CBM Editor →](https://github.com/Splash02/CBM-Editor/releases/latest)**
 
