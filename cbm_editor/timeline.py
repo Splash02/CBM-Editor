@@ -144,6 +144,8 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self._waveform_frame_pixels = None
         self._waveform_frame_columns = None
         self._waveform_frame_buffer = None
+        self._waveform_frame_key = None
+        self._waveform_frame_first_column = 0
         self._waveform_frame_fill_signature = None
         self._timing_visual_cache_dirty = False
         self.timeline_scrollbar: Optional[QScrollBar] = None
@@ -3478,10 +3480,43 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
 
     def draw_waveform(self, painter, strip_y, strip_h, width, px_per_ms, offset_ms, wf_len, view_start):
         device_scale = max(0.1, abs(painter.deviceTransform().m11()))
-        column_count = max(0, int(math.ceil(width * device_scale)))
-        if column_count == 0:
+        visible_columns = int(math.ceil(width * device_scale))
+        if visible_columns <= 0:
             return
-        column_count += 2
+        visible_columns += 2
+        device_px_per_ms = px_per_ms * device_scale
+        view_left = self.current_time * device_px_per_ms - view_start * device_scale
+        first_column = math.floor(view_left) - 1
+        sample_px_per_ms = device_px_per_ms * self.target_zoom / self.zoom
+        color = QColor(UI_THEME['accent'])
+        padding = 256 if self.zoom == self.target_zoom else 0
+        column_count = visible_columns + 2 * padding
+        frame_key = (
+            self._waveform_cache_generation, id(self.waveform_data), wf_len, self.waveform_ratio,
+            self.waveform_priming_ms, self.waveform_delay_region_ms(), offset_ms,
+            device_scale, device_px_per_ms, sample_px_per_ms, strip_h, column_count, color.rgba(),
+        )
+        cached_first = self._waveform_frame_first_column
+        if (
+            frame_key != self._waveform_frame_key
+            or first_column < cached_first
+            or first_column + visible_columns > cached_first + column_count
+        ):
+            cached_first = first_column - padding
+            self.render_waveform_frame(
+                strip_h, device_scale, column_count, cached_first, device_px_per_ms,
+                sample_px_per_ms, offset_ms, wf_len, color,
+            )
+            self._waveform_frame_key = frame_key
+            self._waveform_frame_first_column = cached_first
+
+        painter.save()
+        painter.setClipRect(QRectF(0, strip_y, width, strip_h))
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawImage(QPointF((cached_first - view_left) / device_scale, strip_y), self._waveform_frame_image)
+        painter.restore()
+
+    def render_waveform_frame(self, strip_h, device_scale, column_count, first_column, device_px_per_ms, sample_px_per_ms, offset_ms, wf_len, color):
         frame_height = max(1, int(math.ceil(strip_h * device_scale)))
         if (
             self._waveform_frame_image is None
@@ -3503,15 +3538,10 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
             pixels = np.frombuffer(buffer, dtype=np.uint32).reshape(frame_height, self._waveform_frame_image.bytesPerLine() // 4)
             self._waveform_frame_buffer = buffer
             self._waveform_frame_pixels = pixels[:, :column_count]
-        device_px_per_ms = px_per_ms * device_scale
-        view_left = self.current_time * device_px_per_ms - view_start * device_scale
-        first_column = math.floor(view_left) - 1
         visual_points = (first_column + self._waveform_frame_columns) / device_px_per_ms
-        sample_px_per_ms = device_px_per_ms * self.target_zoom / self.zoom
         values = self.get_waveform_values(visual_points, wf_len, sample_px_per_ms, audio_offset_ms=offset_ms)
         heights = values * strip_h * device_scale * 0.475
         center_y = strip_h * device_scale * 0.5
-        color = QColor(UI_THEME['accent'])
         symmetric = center_y * 2 == frame_height
         fill_row_count = (frame_height + 1) // 2 if symmetric else frame_height
         fill_signature = (frame_height, center_y, color.rgba())
@@ -3534,8 +3564,3 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self._waveform_frame_pixels[:fill_row_count] = fill_pixels
         if symmetric:
             self._waveform_frame_pixels[fill_row_count:] = fill_pixels[:frame_height - fill_row_count][::-1]
-        painter.save()
-        painter.setClipRect(QRectF(0, strip_y, width, strip_h))
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.drawImage(QPointF((first_column - view_left) / device_scale, strip_y), self._waveform_frame_image)
-        painter.restore()

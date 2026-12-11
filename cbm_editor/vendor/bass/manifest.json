@@ -1,7 +1,7 @@
 {
   "api_version": "2.4",
   "library_version": "2.4.18.3",
-  "verified_on": "2026-07-27",
+  "verified_on": "2026-12-11",
   "windows_defender_result": "no threats found",
   "downloaded_from": {
     "windows": "https://www.un4seen.com/files/bass24.zip",
@@ -22,18 +22,18 @@
   "archives": {
     "windows_sha256": "3a03ec9a33d0f4f9d167660da51c8bb1432e8977496995455ab137277d69636e",
     "linux_sha256": "9bf723dbf750d665c14cfc099f96a056483dc35de6850d2df76af8b640435ca9",
-    "bassmix_windows_sha256": "c22d3d6135b5d14af23ae1d54100be6c30fe500d9b0f253b5ebc7e9130dbad85",
-    "bassmix_linux_sha256": "04ac99d2d686caa5a665070ad48535d540205acde7725ff2013972e1115dd202",
+    "bassmix_windows_sha256": "9fa4f57afcfb737833a9d21302616860b9ca8b607c8b8f392294fad319a61ba1",
+    "bassmix_linux_sha256": "1cef5a45453f402c5bdf70f687dd14d30a272515c7b21fda6badcdc30107e2ed",
     "bassenc_windows_sha256": "7a4ec4a92a03d74479192fa3d9c22b69ca8effbdc46d8f6ca045d18e8c3566a7",
     "bassenc_linux_sha256": "56eebae53367b67d1ca284db8ce238050185ad928555cf753757be491d862047",
-    "bassenc_mp3_windows_sha256": "c5fa5e615ba14c77a1beeab8823b89ba4b747a14e3e11ef78376fd1175dd9047",
-    "bassenc_mp3_linux_sha256": "c2c89bc9efb4aae0de369598dd7b19caf7ce145b4e6da2ee7afd46b2a28e8ebe",
+    "bassenc_mp3_windows_sha256": "db6f9371b93383cb7b1550469de073096eb26339a565f12a1f6af24e539303fe",
+    "bassenc_mp3_linux_sha256": "aaf28485d2edea943602fec4d2143874d2e0250909c409df81c7574e71c63e37",
     "bassflac_windows_sha256": "147280210f62a80e52094e1822e73a16fd3b1a8c9c857c24dcca7dcfcb4ffa14",
     "bassflac_linux_sha256": "3b42ca51bc5376576314f3cae6d7ea419610d56e254591bf988987a7eafb2861",
-    "bassopus_windows_sha256": "1fb6e033289ea968ca1fd02dea154a2e5d06bb9c2e33cdeda277e63084d9ad20",
-    "bassopus_linux_sha256": "484399ad96a71450561a28be540dcf8ff8f5c68f9421244250d03665036f0537",
-    "bassalac_windows_sha256": "cd3fdd06cd590e6ef3c521a07c5a31af3cbfe0d5d8ff109e7003d13e22e5cf9e",
-    "bassalac_linux_sha256": "5f5fa9f2c34554d95bc7ce1014d536c1195a99d9203931982500e6e0c2631667"
+    "bassopus_windows_sha256": "fbf00bbc186acb7f9dcf9e0ea2ae0109741074082f2d4d3aa38c2d603942c7c7",
+    "bassopus_linux_sha256": "9ff6de6e8acc5e048674344344e7ca4b82591e11cddf3ea76f96767abc64ddf0",
+    "bassalac_windows_sha256": "aad9d8fef40bbed022e26eb47e5268b4b61926490a28e6edfe602196f41fa47d",
+    "bassalac_linux_sha256": "d7b5cb4ea3373ccadca986827b210b829dd3e70557f08375724fd471cbb88cfd"
   },
   "libraries": {
     "win-x64": {
@@ -51,11 +51,11 @@
       },
       "mp3_encoder": {
         "filename": "bassenc_mp3.dll",
-        "sha256": "4e18e1896436baee04257d0714a0408b258d7862d9a524d1cc70d53dd7ccdc89"
+        "sha256": "97e34392e485e398ce6ab821903894a1c8d28a41d5727676350a009d837bab38"
       },
       "mixer": {
         "filename": "bassmix.dll",
-        "sha256": "f782cae8090700a456c9e7aeaa7770c3b90cb60a1e765c4b3cbae739d3b4d58d"
+        "sha256": "c22ffd8dba56cd972a92cbe3c918c13f854b6431b03c89930a6674f9cd658572"
       },
       "flac": {
         "filename": "bassflac.dll",
@@ -63,7 +63,7 @@
       },
       "opus": {
         "filename": "bassopus.dll",
-        "sha256": "af0e891cc923bd685a1cdde2842838458d0218afa0fdfd919a5e4582b6ab239b"
+        "sha256": "cb2d78fb4b67ffa7963158ceab1c1cda72b6aa6062313a5d7327e7818fa2cff1"
       }
     },
     "linux-x86_64": {
@@ -81,11 +81,11 @@
       },
       "mp3_encoder": {
         "filename": "libbassenc_mp3.so",
-        "sha256": "aefa300a8366835480e1ad415e13f7c43ae8f3152fec8371b5d3755897f2ba5b"
+        "sha256": "93a63bc7a67926e3f652b4ca8d7bf3b1c0855e2802119bf669eb17d3734abea2"
       },
       "mixer": {
         "filename": "libbassmix.so",
-        "sha256": "a5a3082ce6873ad992168cd77454934d7955ff24696f9e32f005258164f9eae5"
+        "sha256": "0d0aca78870b54f1af85c38626a3356e284e13d61665d704ba2175f5e776f1b6"
       },
       "flac": {
         "filename": "libbassflac.so",
@@ -93,7 +93,7 @@
       },
       "opus": {
         "filename": "libbassopus.so",
-        "sha256": "662bc3131bd6c2a1d8241bcb31b8d728ee82b6436cd9e7a742c16a60dc5ecdda"
+        "sha256": "5a1d19b117655551abff571a1c942a5d3b1654699a1112114a4a600a466b2865"
       }
     }
   }

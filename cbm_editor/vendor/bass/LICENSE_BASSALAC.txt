@@ -1,47 +1,7 @@
 BASSALAC 2.4
 Copyright (c) 2016-2024 Un4seen Developments Ltd. All rights reserved.
 
-Files that you should have found in the BASSALAC package
-========================================================
-Win32 version
--------------
-BASSALAC.TXT    This file
-BASSALAC.DLL    BASSALAC module
-BASSALAC.CHM    BASSALAC documentation
-X64\
-  BASSALAC.DLL    64-bit BASSALAC module
-C\              C/C++ API...
-  BASSALAC.H      BASSALAC C/C++ header file
-  BASSALAC.LIB    BASSALAC import library
-  X64\
-    BASSALAC.LIB    64-bit BASSALAC import library
-VB\             Visual Basic API...
-  BASSALAC.BAS    BASSALAC Visual Basic module
-DELPHI\         Delphi API...
-  BASSALAC.PAS    BASSALAC Delphi unit
 
-Linux version
--------------
-BASSALAC.TXT    This file
-BASSALAC.CHM    BASSALAC documentation
-BASSALAC.H      BASSALAC C/C++ header file
-LIBS\           BASSALAC modules
-  ...
-
-Android version
----------------
-BASSALAC.TXT    This file
-BASSALAC.CHM    BASSALAC documentation
-LIBS\           BASSALAC modules
-  ...
-C\              C/C++ API...
-  BASSALAC.H      BASSALAC C/C++ header file
-JAVA\COM\UN4SEEN\BASS\
-  BASSALAC.JAVA   BASSALAC Java class
-
-
-What's the point?
-=================
 BASSALAC is an extension to the BASS audio library, enabling the playing of
 ALAC (Apple Lossless Audio Codec) encoded files.
 
@@ -66,6 +26,48 @@ applicable to BASSALAC and other add-ons.
 TIP: The BASSALAC.CHM file should be put in the same directory as the BASS.CHM
      file, so that the BASSALAC documentation can be accessed from within the
      BASS documentation.
+
+
+Included files
+==============
+Win32 version
+-------------
+BASSALAC.TXT    This file
+BASSALAC.DLL    32-bit BASSALAC module
+BASSALAC.CHM    BASSALAC documentation
+X64\
+  BASSALAC.DLL    64-bit BASSALAC module
+C\
+  BASSALAC.H      BASSALAC C/C++ header file
+  BASSALAC.LIB    32-bit BASSALAC import library
+  X64\
+    BASSALAC.LIB    64-bit BASSALAC import library
+DELPHI\
+  BASSALAC.PAS    BASSALAC Delphi/Pascal unit
+VB\
+  BASSALAC.BAS    BASSALAC Visual Basic module
+
+Linux version
+-------------
+BASSALAC.TXT    This file
+BASSALAC.CHM    BASSALAC documentation
+LIBS\           BASSALAC modules
+  ...
+C\
+  BASSALAC.H      BASSALAC C/C++ header file
+DELPHI\
+  BASSALAC.PAS    BASSALAC Delphi/Pascal unit
+
+Android version
+---------------
+BASSALAC.TXT    This file
+BASSALAC.CHM    BASSALAC documentation
+LIBS\           BASSALAC modules
+  ...
+C\
+  BASSALAC.H      BASSALAC C/C++ header file
+JAVA\COM\UN4SEEN\BASS\
+  BASSALAC.JAVA   BASSALAC Java class
 
 
 Latest Version
@@ -128,6 +130,6 @@ tweaks and fixes made along the way too.
 
 Bug reports, Suggestions, Comments, Enquiries, etc
 ==================================================
-If you have any of the aforementioned please visit the BASS forum at the
+If you have any of the aforementioned, please visit the BASS forum at the
 website.
 

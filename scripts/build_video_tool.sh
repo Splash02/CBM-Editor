@@ -12,31 +12,31 @@ work_root="$project_root/build/video-tool/$target"
 source_root="$work_root/source"
 prefix="$work_root/prefix"
 jobs="${CBM_VIDEO_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
-ffmpeg_url="https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz"
-ffmpeg_sha="464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c"
-libvpx_url="https://github.com/webmproject/libvpx/archive/refs/tags/v1.16.0.tar.gz"
-libvpx_sha="7a479a3c66b9f5d5542a4c6a1b7d3768a983b1e5c14c60a9396edc9b649e015c"
-dav1d_url="https://download.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz"
-dav1d_sha="686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5"
-x264_commit="3a21e97bf23676a0bf4616df8bc2207c9fd7b1d3"
+ffmpeg_url="https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
+ffmpeg_sha="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+libvpx_url="https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz"
+libvpx_sha="1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a"
+dav1d_url="https://download.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz"
+dav1d_sha="ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"
+x264_commit="0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
 
 mkdir -p "$source_root" "$prefix"
 cd "$source_root"
 
-if [[ ! -f ffmpeg-8.1.2.tar.xz ]]; then
-    curl --fail --location --proto '=https' --tlsv1.2 "$ffmpeg_url" --output ffmpeg-8.1.2.tar.xz
+if [[ ! -f ffmpeg-9.1.tar.xz ]]; then
+    curl --fail --location --proto '=https' --tlsv1.2 "$ffmpeg_url" --output ffmpeg-9.1.tar.xz
 fi
-printf '%s  %s\n' "$ffmpeg_sha" "ffmpeg-8.1.2.tar.xz" | sha256sum --check
+printf '%s  %s\n' "$ffmpeg_sha" "ffmpeg-9.1.tar.xz" | sha256sum --check
 
-if [[ ! -f libvpx-1.16.0.tar.gz ]]; then
-    curl --fail --location --proto '=https' --tlsv1.2 "$libvpx_url" --output libvpx-1.16.0.tar.gz
+if [[ ! -f libvpx-1.17.0.tar.gz ]]; then
+    curl --fail --location --proto '=https' --tlsv1.2 "$libvpx_url" --output libvpx-1.17.0.tar.gz
 fi
-printf '%s  %s\n' "$libvpx_sha" "libvpx-1.16.0.tar.gz" | sha256sum --check
+printf '%s  %s\n' "$libvpx_sha" "libvpx-1.17.0.tar.gz" | sha256sum --check
 
-if [[ ! -f dav1d-1.5.4.tar.xz ]]; then
-    curl --fail --location --proto '=https' --tlsv1.2 "$dav1d_url" --output dav1d-1.5.4.tar.xz
+if [[ ! -f dav1d-1.5.5.tar.xz ]]; then
+    curl --fail --location --proto '=https' --tlsv1.2 "$dav1d_url" --output dav1d-1.5.5.tar.xz
 fi
-printf '%s  %s\n' "$dav1d_sha" "dav1d-1.5.4.tar.xz" | sha256sum --check
+printf '%s  %s\n' "$dav1d_sha" "dav1d-1.5.5.tar.xz" | sha256sum --check
 
 if [[ ! -d x264 ]]; then
     git clone --filter=blob:none https://code.videolan.org/videolan/x264.git x264
@@ -47,11 +47,11 @@ fi
 git -C x264 checkout --detach "$x264_commit"
 [[ "$(git -C x264 rev-parse HEAD)" == "$x264_commit" ]]
 
-rm -rf ffmpeg-8.1.2 libvpx-1.16.0 dav1d-1.5.4 dav1d-build
-tar -xf ffmpeg-8.1.2.tar.xz
-mkdir libvpx-1.16.0
-tar -xf libvpx-1.16.0.tar.gz --strip-components=1 -C libvpx-1.16.0
-tar -xf dav1d-1.5.4.tar.xz
+rm -rf ffmpeg-9.1 libvpx-1.17.0 dav1d-1.5.5 dav1d-build
+tar -xf ffmpeg-9.1.tar.xz
+mkdir libvpx-1.17.0
+tar -xf libvpx-1.17.0.tar.gz --strip-components=1 -C libvpx-1.17.0
+tar -xf dav1d-1.5.5.tar.xz
 
 cross=()
 x264_host=()
@@ -116,6 +116,7 @@ if [[ "$target" == "windows-x64" ]]; then
     vpx_target="x86_64-win64-gcc"
     output_dir="$project_root/cbm_editor/vendor/video/windows-x64"
     output_name="cbm_video_tool.exe"
+    dav1d_prefix="$(cygpath -m "$prefix")"
     extra_ldflags="$extra_ldflags -static -static-libgcc"
 fi
 
@@ -125,15 +126,16 @@ make distclean >/dev/null 2>&1 || true
 make -j"$jobs"
 make install
 
-cd "$source_root/libvpx-1.16.0"
+cd "$source_root/libvpx-1.17.0"
 make clean >/dev/null 2>&1 || true
 ./configure --prefix="$prefix" --target="$vpx_target" --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-vp8 --enable-vp9 --enable-static --disable-shared
 make -j"$jobs"
 make install
 
 cd "$source_root"
-MSYS2_ARG_CONV_EXCL="--prefix=" meson setup dav1d-build dav1d-1.5.4 \
+MSYS2_ARG_CONV_EXCL="--prefix=" meson setup dav1d-build dav1d-1.5.5 \
     --prefix="$dav1d_prefix" \
+    --libdir=lib \
     --buildtype=release \
     --default-library=static \
     -Denable_tools=false \
@@ -143,14 +145,14 @@ MSYS2_ARG_CONV_EXCL="--prefix=" meson setup dav1d-build dav1d-1.5.4 \
     "${meson_cross[@]}"
 meson compile -C dav1d-build -j "$jobs"
 if [[ "$target" == "linux-x86_64" && "${CBM_VIDEO_ZIG_CROSS:-0}" == "1" ]]; then
-    DESTDIR="$prefix" meson install -C dav1d-build
+    DESTDIR="$(cygpath -m "$prefix")" meson install -C dav1d-build
     sed -i "s|^prefix=.*|prefix=$prefix|" "$prefix/lib/pkgconfig/dav1d.pc"
 else
     meson install -C dav1d-build
 fi
 
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-cd "$source_root/ffmpeg-8.1.2"
+cd "$source_root/ffmpeg-9.1"
 make distclean >/dev/null 2>&1 || true
 ./configure \
     --prefix="$prefix" \
@@ -195,8 +197,8 @@ else
     strip "$output_dir/$output_name"
 fi
 
-cp "$source_root/ffmpeg-8.1.2/COPYING.GPLv2" "$project_root/cbm_editor/vendor/video/LICENSE_FFMPEG_GPLv2.txt"
+cp "$source_root/ffmpeg-9.1/COPYING.GPLv2" "$project_root/cbm_editor/vendor/video/LICENSE_FFMPEG_GPLv2.txt"
 cp "$source_root/x264/COPYING" "$project_root/cbm_editor/vendor/video/LICENSE_X264.txt"
-cp "$source_root/libvpx-1.16.0/LICENSE" "$project_root/cbm_editor/vendor/video/LICENSE_LIBVPX.txt"
-cp "$source_root/libvpx-1.16.0/PATENTS" "$project_root/cbm_editor/vendor/video/PATENTS_LIBVPX.txt"
-cp "$source_root/dav1d-1.5.4/COPYING" "$project_root/cbm_editor/vendor/video/LICENSE_DAV1D.txt"
+cp "$source_root/libvpx-1.17.0/LICENSE" "$project_root/cbm_editor/vendor/video/LICENSE_LIBVPX.txt"
+cp "$source_root/libvpx-1.17.0/PATENTS" "$project_root/cbm_editor/vendor/video/PATENTS_LIBVPX.txt"
+cp "$source_root/dav1d-1.5.5/COPYING" "$project_root/cbm_editor/vendor/video/LICENSE_DAV1D.txt"

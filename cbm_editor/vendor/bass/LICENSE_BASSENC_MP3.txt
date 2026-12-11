@@ -1,5 +1,5 @@
 BASSenc_MP3 2.4
-Copyright (c) 2018-2024 Un4seen Developments Ltd. All rights reserved.
+Copyright (c) 2018-2026 Un4seen Developments Ltd. All rights reserved.
 
 
 BASSenc_MP3 is an extension to the BASSenc add-on that allows BASS channels to
@@ -104,7 +104,7 @@ Also see the "Credits" section below.
 
 Credits
 =======
-MP3 encoding is based on libmp3lame, Copyright (C) 1999-2017 The LAME Project
+MP3 encoding is based on libmp3lame, Copyright (C) 1999-2026 The LAME Project
 http://lame.sourceforge.net/
 
 libmp3lame is under the LGPL v2 licence:
@@ -125,6 +125,10 @@ History
 These are the major (and not so major) changes in each release, along with the
 functions/options that are introduced/affected by them. There are other little
 tweaks and fixes made along the way too.
+
+2.4.1.7 - 14/10/2026
+--------------------
+* Updated to libmp3lame 4.0
 
 2.4.1.6 - 4/4/2024
 ------------------
@@ -148,6 +152,6 @@ tweaks and fixes made along the way too.
 
 Bug reports, Suggestions, Comments, Enquiries, etc
 ==================================================
-If you have any of the aforementioned please visit the BASS forum at the
+If you have any of the aforementioned, please visit the BASS forum at the
 website.
 

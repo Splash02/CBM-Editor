@@ -655,7 +655,6 @@ class MainWindowEditorMixin:
                 pass
             if self.audio_import_dialog:
                 self.audio_import_dialog.accept()
-                self.audio_import_dialog.deleteLater()
         except Exception as e:
             self.on_audio_import_failed(str(e))
             return
@@ -674,7 +673,6 @@ class MainWindowEditorMixin:
                 pass
         if self.audio_import_dialog:
             self.audio_import_dialog.reject()
-            self.audio_import_dialog.deleteLater()
         self.audio_import_worker = None
         self.audio_import_dialog = None
         self.audio_import_context = None

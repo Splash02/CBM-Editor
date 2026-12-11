@@ -88,6 +88,7 @@ class NewLevelDialog(QDialog):
         btn_layout = QHBoxLayout()
         ok_btn = QPushButton("OK")
         ok_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        ok_btn.setDefault(True)
         ok_btn.clicked.connect(self.accept)
         
         cancel_btn = QPushButton("Cancel")
@@ -509,6 +510,12 @@ class AudioConversionProgressDialog(QDialog):
         value = max(0, min(100, int(value)))
         self.progress.setValue(value)
         self.label.setText(f"{self.progress_text} {value}%")
+
+    def done(self, result):
+        standalone = getattr(self, "_embedded_shell", None) is None
+        super().done(result)
+        if standalone:
+            self.deleteLater()
 
 class AudioAnalysisWorker(QThread):
     analysis_started = pyqtSignal(str, float, int, float, object)

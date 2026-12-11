@@ -15,7 +15,7 @@ from .video import (
 from PyQt6.QtCore import QEasingCurve, QModelIndex, QPointF, QPropertyAnimation, QRunnable, QSignalBlocker, QThreadPool
 from PyQt6.QtGui import QCursor, QFont, QIntValidator, QPolygonF
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QComboBox as QtComboBox, QGraphicsColorizeEffect
+from PyQt6.QtWidgets import QComboBox as QtComboBox
 
 register_shared_globals(globals())
 
@@ -827,11 +827,8 @@ class CustomNoteEditorDialog(QDialog):
         form.addRow(self.collision_check)
         self.color_button = ColorPickerButton("#FF4FA3", "#FF4FA3")
         form.addRow("Color:", self.color_button)
-        self.connection_color_button = ColorPickerButton("#B52D73", "#B52D73")
-        self.connection_color_disabled_effect = QGraphicsColorizeEffect(self.connection_color_button)
-        self.connection_color_disabled_effect.setColor(QColor(110, 110, 110))
-        self.connection_color_disabled_effect.setStrength(1.0)
-        self.connection_color_button.setGraphicsEffect(self.connection_color_disabled_effect)
+        self.connection_color_button = ColorPickerButton("#B52D73", "#B52D73", mute_when_disabled=True)
+        self.connection_color_button.setProperty("noShadow", True)
         form.addRow("Connection Color:", self.connection_color_button)
         self.hitsound_widget = QWidget()
         hitsound_layout = QVBoxLayout(self.hitsound_widget)
@@ -982,10 +979,6 @@ class CustomNoteEditorDialog(QDialog):
         self.length_combo.setEnabled(is_note)
         self.shape_combo.setEnabled(is_note)
         self.connection_color_button.setEnabled(is_length)
-        brightness = widget_ui_brightness(self)
-        disabled_tone = max(0, brightness - 24) if brightness <= 180 else min(255, brightness + 24)
-        self.connection_color_disabled_effect.setColor(QColor(disabled_tone, disabled_tone, disabled_tone))
-        self.connection_color_disabled_effect.setEnabled(not is_length)
         standard_widgets = (
             self.section_combo,
             self.length_combo,
@@ -1748,7 +1741,7 @@ class SettingsSearchBar(SearchBar):
         scrollbar = scroll_area.verticalScrollBar()
         target = center - scroll_area.viewport().height() * 0.5
         scroll_area.sc_target = float(max(scrollbar.minimum(), min(scrollbar.maximum(), target)))
-        scroll_area.sc_last_time = time.time()
+        scroll_area.sc_last_time = time.perf_counter()
         scroll_area.sc_timer.start()
 
 class SettingsDialog(QDialog):
@@ -2332,7 +2325,7 @@ class SettingsDialog(QDialog):
             "If a chart you loaded is noticeably desynchronized, switching this option\n"
             "may fix it."
         )
-        self.chk_60ms_delay.setChecked(getattr(parent, 'delay_60ms_enabled', False))
+        self.chk_60ms_delay.setChecked(parent.delay_60ms_enabled)
 
         self.chk_use_original_audio = QCheckBox("Use Original Audio")
         self.chk_use_original_audio.setToolTip(
@@ -3461,7 +3454,7 @@ class SettingsDialog(QDialog):
         text += "Certain visual and audio materials used in this project, including backgrounds and sound effects, originate from UNBEATABLE and remain the property of their respective owners.\n"
         text += "If D-CELL GAMES has any concerns regarding this project or its contents, I am willing to remove or modify the relevant material upon request.\n"
         text += "Audio playback and waveform decoding use the selected BASS or FMOD backend. BASS and audio conversion are by Un4seen Developments. FMOD Engine is by Firelight Technologies Pty Ltd. https://www.fmod.com/ The included BASSenc_MP3 encoder is LGPL-licensed; source: https://www.un4seen.com/files/bassenc_mp3-source.zip\n"
-        text += "Video processing uses a minimal FFmpeg 8.1.2 build with x264, libvpx and dav1d under GPL-2.0-or-later.\n"
+        text += "Video processing uses a minimal FFmpeg 9.1 build with x264, libvpx and dav1d under GPL-2.0-or-later.\n"
         text += "The Linux UI uses Microsoft Selawik, licensed under the SIL Open Font License 1.1.\n"
         text += "Contact: Discord @splash029"
         

@@ -1,18 +1,18 @@
 cbm_video_tool is a purpose-built FFmpeg executable distributed under GPL-2.0-or-later.
 
-FFmpeg 8.1.2
+FFmpeg 9.1
 https://ffmpeg.org/
 GPL-2.0-or-later when built with x264
 
-x264 commit 3a21e97bf23676a0bf4616df8bc2207c9fd7b1d3
+x264 commit 0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee
 https://www.videolan.org/developers/x264.html
 GPL-2.0-or-later
 
-libvpx 1.16.0
+libvpx 1.17.0
 https://chromium.googlesource.com/webm/libvpx/
 BSD-3-Clause with WebM patent grant
 
-dav1d 1.5.4
+dav1d 1.5.5
 https://code.videolan.org/videolan/dav1d/
 BSD-2-Clause
 

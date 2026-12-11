@@ -60,7 +60,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PYTHON_VERSION: "3.14.7"
+  PYTHON_VERSION: "3.15.3"
   APPIMAGETOOL_VERSION: "1.9.1"
   APPIMAGETOOL_SHA256: "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
   CBM_BUILD_EDITION: ${{ inputs.edition }}

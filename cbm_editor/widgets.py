@@ -2577,6 +2577,10 @@ class FrameDrivenScrollTimer:
         return self.active
 
 class SmoothScrollMixin:
+    SCROLL_OVERSHOOT_SCALE = 72.0
+    DRAG_COAST_TIME = 0.34
+    DRAG_STOP_SPEED = 8.0
+
     def init_smooth_scroll(self):
         self._sc_initialized = False
         if not isinstance(self.verticalScrollBar(), RoundedScrollBar):
@@ -2590,16 +2594,15 @@ class SmoothScrollMixin:
         self.sc_current = 0.0
         self.sc_added_overshoot_max = 0
         self.sc_added_overshoot_min = 0
-        self.sc_last_time = time.time()
+        self.sc_last_time = time.perf_counter()
         
         self.sc_timer = FrameDrivenScrollTimer(self)
 
         self.sc_drag_targets = set()
         self.sc_drag_pressed = False
         self.sc_dragging = False
-        self.sc_drag_velocity_x = 0.0
         self.sc_drag_velocity_y = 0.0
-        self.sc_drag_float_x = 0.0
+        self.sc_coast_velocity_y = None
         self.sc_drag_float_y = 0.0
         
         sb = self.verticalScrollBar()
@@ -2652,10 +2655,12 @@ class SmoothScrollMixin:
             owner.play_ui_sound("UI Click", pan)
 
     def sc_overshoot_distance(self, distance):
-        return 72.0 * math.log1p(max(0.0, distance) / 72.0)
+        scale = self.SCROLL_OVERSHOOT_SCALE
+        return scale * math.log1p(max(0.0, distance) / scale)
 
     def sc_raw_overshoot_distance(self, distance):
-        return 72.0 * math.expm1(max(0.0, distance) / 72.0)
+        scale = self.SCROLL_OVERSHOOT_SCALE
+        return scale * math.expm1(max(0.0, distance) / scale)
 
     def sc_resisted_position(self, position, real_min, real_max):
         if position < real_min:
@@ -2672,8 +2677,56 @@ class SmoothScrollMixin:
         return position
 
     def sc_stop_drag_momentum(self):
-        self.sc_drag_velocity_x = 0.0
         self.sc_drag_velocity_y = 0.0
+        self.sc_coast_velocity_y = None
+
+    def sc_sample_drag_velocity(self, event):
+        previous_time, previous_timestamp, previous_position = self.sc_drag_sample
+        now = time.perf_counter()
+        timestamp = event.timestamp()
+        elapsed = (timestamp - previous_timestamp) / 1000.0 if timestamp and previous_timestamp else now - previous_time
+        if elapsed < 0:
+            elapsed = now - previous_time
+        if elapsed <= 0:
+            return
+        position = self.sc_drag_float_y
+        weight = -math.expm1(-elapsed / 0.025)
+        velocity = (position - previous_position) / elapsed
+        self.sc_drag_velocity_y += (velocity - self.sc_drag_velocity_y) * weight
+        self.sc_drag_sample = (now, timestamp, position)
+
+    def sc_advance_drag_momentum(self, dt, minimum, maximum):
+        position = self.sc_current
+        velocity = self.sc_coast_velocity_y
+        boundary = min(maximum, max(minimum, position))
+        displacement = position - boundary
+        if displacement:
+            spring = 18.0
+            amplitude = velocity + spring * displacement
+            decay = math.exp(-spring * dt)
+            remaining = (displacement + amplitude * dt) * decay
+            if remaining * displacement <= 0:
+                position, velocity = boundary, 0.0
+            else:
+                position = boundary + remaining
+                velocity = (velocity - spring * amplitude * dt) * decay
+        else:
+            elapsed = dt / self.DRAG_COAST_TIME
+            projected = position - velocity * self.DRAG_COAST_TIME * math.expm1(-elapsed)
+            position = self.sc_resisted_position(projected, minimum, maximum)
+            overshoot = abs(projected - min(maximum, max(minimum, projected)))
+            scale = self.SCROLL_OVERSHOOT_SCALE
+            velocity *= math.exp(-elapsed) * (scale / (scale + overshoot))
+
+        boundary = min(maximum, max(minimum, position))
+        if abs(velocity) < self.DRAG_STOP_SPEED and abs(position - boundary) < 0.5:
+            position = boundary
+            self.sc_stop_drag_momentum()
+            self.sc_timer.stop()
+        else:
+            self.sc_coast_velocity_y = velocity
+        self.sc_current = self.sc_target = position
+        self.sc_apply_scroll_position(position, minimum, maximum)
 
     def sc_close_child_popups(self):
         for combo in self.findChildren(IgnoreWheelComboBox):
@@ -2705,7 +2758,7 @@ class SmoothScrollMixin:
         self.sc_target = float(value)
         self.sc_drag_float_y = float(value)
         self.sc_last_native_value = value
-        self.sc_last_time = time.time()
+        self.sc_last_time = time.perf_counter()
 
     def sc_send_control_press(self, control):
         press_event = QMouseEvent(
@@ -2739,7 +2792,6 @@ class SmoothScrollMixin:
         if horizontal:
             clamped_x = max(float(horizontal.minimum()), min(float(horizontal.maximum()), float(x_value)))
             horizontal.setValue(int(round(clamped_x)))
-            self.sc_drag_float_x = clamped_x
         if vertical:
             real_min = getattr(self, "sc_drag_real_min_y", float(vertical.minimum()))
             real_max = getattr(self, "sc_drag_real_max_y", float(vertical.maximum()))
@@ -2773,7 +2825,6 @@ class SmoothScrollMixin:
         real_max = self.sc_drag_real_max_y
         y_value = self.sc_resisted_position(y_value, real_min, real_max)
         self.sc_set_scroll_values(x_value, y_value, True)
-        return self.sc_drag_float_x, self.sc_drag_float_y
 
     def wheelEvent(self, e: QWheelEvent):
         if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -2802,7 +2853,7 @@ class SmoothScrollMixin:
         if not self.sc_timer.isActive():
             self.sc_current = float(sb.value())
             self.sc_target = self.sc_current
-            self.sc_last_time = time.time()
+            self.sc_last_time = time.perf_counter()
             self.sc_timer.start()
 
         real_min = float(sb.minimum() + self.sc_added_overshoot_min)
@@ -2820,9 +2871,7 @@ class SmoothScrollMixin:
             self.sc_timer.stop()
             return
 
-        self.sc_ignore_value_change = True
-
-        current_time = time.time()
+        current_time = time.perf_counter()
         dt = current_time - self.sc_last_time
         self.sc_last_time = current_time
         
@@ -2843,6 +2892,10 @@ class SmoothScrollMixin:
         else:
              real_min = curr_min
              self.sc_added_overshoot_min = 0
+
+        if self.sc_coast_velocity_y is not None:
+            self.sc_advance_drag_momentum(dt, real_min, real_max)
+            return
 
         spring_target = self.sc_target
         if self.sc_target < real_min:
@@ -2869,7 +2922,6 @@ class SmoothScrollMixin:
             lerp_alpha = 1.0 - math.pow(0.82, dt_factor)
             self.sc_current += diff * lerp_alpha
         self.sc_apply_scroll_position(self.sc_current, real_min, real_max)
-        self.sc_ignore_value_change = False
 
     def sc_handle_value_changed(self, value):
         if not getattr(self, "_sc_initialized", False):
@@ -2922,7 +2974,7 @@ class SmoothScrollMixin:
         if value < real_min or value > real_max:
             self.sc_current = value
             self.sc_target = float(max(real_min, min(real_max, value)))
-            self.sc_last_time = time.time()
+            self.sc_last_time = time.perf_counter()
             self.sc_timer.start()
 
     def eventFilter(self, obj, event):
@@ -2957,15 +3009,14 @@ class SmoothScrollMixin:
                     self.sc_drag_pressed = True
                     self.sc_dragging = False
                     self.sc_drag_press_pos = event.globalPosition()
-                    self.sc_drag_last_time = time.perf_counter()
                     self.sc_drag_start_x = float(horizontal.value()) if horizontal else 0.0
                     self.sc_drag_start_y = float(vertical.value()) if vertical else 0.0
                     self.sc_current = self.sc_drag_start_y
                     self.sc_target = self.sc_drag_start_y
                     self.sc_drag_real_min_y = float(vertical.minimum() + self.sc_added_overshoot_min) if vertical else 0.0
                     self.sc_drag_real_max_y = float(vertical.maximum() - self.sc_added_overshoot_max) if vertical else 0.0
-                    self.sc_drag_float_x = self.sc_drag_start_x
                     self.sc_drag_float_y = self.sc_drag_start_y
+                    self.sc_drag_sample = (time.perf_counter(), event.timestamp(), self.sc_drag_float_y)
                     self.sc_drag_raw_start_y = self.sc_raw_position(
                         self.sc_drag_start_y,
                         self.sc_drag_real_min_y,
@@ -3017,19 +3068,11 @@ class SmoothScrollMixin:
                         if isinstance(obj, (_QtPushButton, _QtCheckBox)):
                             obj.setDown(False)
                         self.sc_dragging = True
-                    now = time.perf_counter()
-                    dt = max(0.001, now - self.sc_drag_last_time)
-                    previous_x = self.sc_drag_float_x
-                    previous_y = self.sc_drag_float_y
-                    current_x, current_y = self.sc_set_drag_values(
+                    self.sc_set_drag_values(
                         self.sc_drag_start_x - total_delta.x(),
                         self.sc_drag_raw_start_y - total_delta.y(),
                     )
-                    instant_x = (current_x - previous_x) / dt
-                    instant_y = (current_y - previous_y) / dt
-                    self.sc_drag_velocity_x = self.sc_drag_velocity_x * 0.55 + instant_x * 0.45
-                    self.sc_drag_velocity_y = self.sc_drag_velocity_y * 0.55 + instant_y * 0.45
-                    self.sc_drag_last_time = now
+                    self.sc_sample_drag_velocity(event)
                     event.accept()
                     return True
                 elif event_type == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
@@ -3044,30 +3087,14 @@ class SmoothScrollMixin:
                             isinstance(self, QAbstractItemView) and obj is self.viewport()
                         ):
                             obj.releaseMouse()
-                        now = time.perf_counter()
-                        release_delay = max(0.0, now - self.sc_drag_last_time)
-                        release_decay = math.exp(-12.0 * release_delay)
-                        self.sc_drag_velocity_y *= release_decay
-                        self.sc_drag_last_time = now
+                        self.sc_sample_drag_velocity(event)
+                        velocity = self.sc_drag_velocity_y
                         outside = self.sc_drag_float_y < self.sc_drag_real_min_y or self.sc_drag_float_y > self.sc_drag_real_max_y
-                        if outside or abs(self.sc_drag_velocity_x) >= 8.0 or abs(self.sc_drag_velocity_y) >= 8.0:
-                            raw_current = self.sc_raw_position(
-                                self.sc_drag_float_y,
-                                self.sc_drag_real_min_y,
-                                self.sc_drag_real_max_y,
-                            )
-                            projected = raw_current + self.sc_drag_velocity_y * 0.34
-                            self.sc_target = self.sc_resisted_position(
-                                projected,
-                                self.sc_drag_real_min_y,
-                                self.sc_drag_real_max_y,
-                            )
-                            self.sc_current = self.sc_drag_float_y
-                            self.sc_last_time = time.time()
+                        self.sc_current = self.sc_target = self.sc_drag_float_y
+                        if outside or abs(velocity) >= self.DRAG_STOP_SPEED:
+                            self.sc_coast_velocity_y = velocity
+                            self.sc_last_time = time.perf_counter()
                             self.sc_timer.start()
-                        else:
-                            self.sc_target = self.sc_drag_float_y
-                            self.sc_current = self.sc_drag_float_y
                         event.accept()
                         return True
                     if isinstance(self, QAbstractItemView) and obj is self.viewport() and was_pressed:
@@ -3115,7 +3142,7 @@ class SmoothScrollMixin:
                     if self.sc_drag_start_y < self.sc_drag_real_min_y or self.sc_drag_start_y > self.sc_drag_real_max_y:
                         self.sc_current = self.sc_drag_start_y
                         self.sc_target = max(self.sc_drag_real_min_y, min(self.sc_drag_real_max_y, self.sc_drag_start_y))
-                        self.sc_last_time = time.time()
+                        self.sc_last_time = time.perf_counter()
                         self.sc_timer.start()
                 elif event_type in (QEvent.Type.Hide, QEvent.Type.Leave) and not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
                     self.sc_drag_pressed = False
@@ -3125,6 +3152,7 @@ class SmoothScrollMixin:
             if sb and obj == sb:
                 if event.type() == QEvent.Type.MouseButtonPress:
                     self.sc_timer.stop()
+                    self.sc_stop_drag_momentum()
                     real_min = sb.minimum() + self.sc_added_overshoot_min
                     real_max = sb.maximum() - self.sc_added_overshoot_max
                     value = max(real_min, min(real_max, sb.value()))
@@ -3257,10 +3285,13 @@ class SmoothListWidget(SmoothScrollMixin, HoverListWidget):
             self.sc_close_child_popups()
         super().scrollContentsBy(dx, dy)
         if dx or dy:
-            self.viewport().update()
+            self.repaint_after_scroll()
             if self.property("syncHoverOnScroll") and not self._hover_sync_pending:
                 self._hover_sync_pending = True
                 QTimer.singleShot(0, self.sync_hover_under_cursor)
+
+    def repaint_after_scroll(self):
+        self.viewport().update()
 
 class BookmarkTextEdit(SmoothScrollMixin, QTextEdit):
     def __init__(self, parent=None):

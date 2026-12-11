@@ -3,6 +3,7 @@ import shutil
 import threading
 import uuid
 from pathlib import Path
+from PIL import ExifTags, Image, ImageOps
 from .video import (
     VideoJobWorker,
     commit_video_result,
@@ -16,7 +17,7 @@ from .video import (
 from PyQt6.QtCore import QRunnable, QThreadPool
 from PyQt6.QtGui import QCursor, QFont, QFontMetricsF, QIntValidator
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QGraphicsColorizeEffect, QGraphicsOpacityEffect, QSpacerItem, QSizePolicy
+from PyQt6.QtWidgets import QGraphicsColorizeEffect, QSpacerItem, QSizePolicy
 
 register_shared_globals(globals())
 
@@ -39,22 +40,20 @@ class ProjectCoverLoadTask(QRunnable):
         if self.cancel_event.is_set():
             return
         try:
-            reader = QImageReader(self.cover_path)
-            reader.setAutoTransform(True)
-            source_size = reader.size()
-            if source_size.isValid():
-                scale = min(1.0, max(
-                    self.pixel_size / max(1, source_size.width()),
-                    self.pixel_size / max(1, source_size.height()),
-                ))
-                reader.setScaledSize(QSize(
-                    max(1, int(round(source_size.width() * scale))),
-                    max(1, int(round(source_size.height() * scale))),
-                ))
-            if self.cancel_event.is_set():
-                return
-            image = reader.read()
-        except BaseException:
+            with Image.open(self.cover_path) as source:
+                scale = min(1.0, self.pixel_size / min(source.size))
+                size = tuple(max(1, round(dimension * scale)) for dimension in source.size)
+                source.draft("RGB", size)
+                if source.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+                    size = size[::-1]
+                cover = ImageOps.exif_transpose(source).convert("RGBA")
+                if cover.size != size:
+                    cover = cover.resize(size, Image.Resampling.BILINEAR)
+                image = QImage(
+                    cover.tobytes(), cover.width, cover.height, cover.width * 4,
+                    QImage.Format.Format_RGBA8888,
+                ).copy()
+        except Exception:
             image = QImage()
         if self.cancel_event.is_set():
             return
@@ -241,6 +240,7 @@ class ProjectCoverTile(QWidget):
         self.cover_request_key = None
         self.hovered = False
         self.cover_reveal_progress = 0.0
+        self.animate_reveal_transform = True
         self.cover_reveal_direction = -1.0 if sum(ord(char) for char in name) % 2 else 1.0
         self.sort_rotation = 0.0
         self.hover_progress = 0.0
@@ -255,6 +255,8 @@ class ProjectCoverTile(QWidget):
         self.title_scroll_overflow = 0.0
         self.card_cache = None
         self.card_cache_key = None
+        self.resting_card = None
+        self.resting_card_key = None
         self.paint_layout_cache = None
         initialize_project_delete(self, None)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -285,15 +287,19 @@ class ProjectCoverTile(QWidget):
             self.cover_reveal_progress = 0.0
             self.card_cache = None
             self.card_cache_key = None
+            self.resting_card = None
             self.update()
 
-    def set_hovered(self, hovered):
+    def set_hovered(self, hovered, animate=True):
         hovered = bool(hovered)
         if self.hovered != hovered:
             self.hovered = hovered
             self.hover_target = 1.0 if hovered else 0.0
-            self.hover_last_frame = time.perf_counter()
-            activate_ui_animation(self)
+            if animate:
+                self.hover_last_frame = time.perf_counter()
+                activate_ui_animation(self)
+            else:
+                self.hover_progress = self.hover_target
             self.update()
 
     def start_open_animation(self, callback):
@@ -394,7 +400,7 @@ class ProjectCoverTile(QWidget):
     def update_title_scroll(self, now):
         if self.cover_pixmap is None or self.cover_reveal_progress < 1.0:
             return
-        target, scale, _, _, title_width, _, _ = self.get_paint_layout()
+        target, scale, _, text_rect, title_width, _, _ = self.get_paint_layout()
         available = max(1.0, target.width() - 24.0 * scale)
         geometry = max(1, int(round(available)))
         if geometry != self.title_scroll_geometry:
@@ -420,7 +426,14 @@ class ProjectCoverTile(QWidget):
             offset = (1.0 - (position - pause * 2.0 - travel) / travel) * overflow
         if abs(offset - self.title_scroll_offset) >= 0.05:
             self.title_scroll_offset = offset
-            self.update()
+            if self.sort_rotation == 0.0 and self.open_progress == 0.0:
+                center = target.center()
+                title_scale = 0.985 + 0.015 * self.hover_progress
+                top_left = center + (text_rect.topLeft() - center) * title_scale
+                title_rect = QRectF(top_left, text_rect.size() * title_scale)
+                self.update(title_rect.adjusted(-1, -1, 1, 1).toAlignedRect())
+            else:
+                self.update()
 
     def get_card_cache(self, side, scale=None):
         scale = widget_ui_scale(self) if scale is None else scale
@@ -493,21 +506,42 @@ class ProjectCoverTile(QWidget):
         painter.end()
 
     def paint_cover(self, painter, origin=None):
+        reveal = self.cover_reveal_progress
+        if reveal <= 0.0:
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if origin is not None:
             painter.translate(origin)
         target, scale, font, text_rect, title_width, text_origin, delete_rect = self.get_paint_layout()
         side = target.width()
-        reveal = self.cover_reveal_progress
-        reveal_scale = (0.9 + 0.1 * reveal) * (0.985 + 0.015 * self.hover_progress + 0.075 * self.open_progress)
-        reveal_rotation = self.cover_reveal_direction * 7.0 * math.pow(1.0 - reveal, 2.0) + self.sort_rotation
+        reveal_scale = 0.985 + 0.015 * self.hover_progress + 0.075 * self.open_progress
+        reveal_rotation = self.sort_rotation
+        if self.animate_reveal_transform:
+            reveal_scale *= 0.9 + 0.1 * reveal
+            reveal_rotation += self.cover_reveal_direction * 7.0 * math.pow(1.0 - reveal, 2.0)
+        card = self.get_card_cache(side, scale)
+        resting = (
+            (reveal == 1.0 or not self.animate_reveal_transform)
+            and reveal_rotation == 0.0 and self.hover_progress == 0.0 and self.open_progress == 0.0
+        )
         painter.setOpacity(reveal)
+        if resting:
+            card_key = card.cacheKey()
+            if self.resting_card is None or card_key != self.resting_card_key:
+                dpr = card.devicePixelRatio()
+                pixels = max(1, round(side * reveal_scale * dpr))
+                self.resting_card = card.scaled(pixels, pixels)
+                self.resting_card.setDevicePixelRatio(dpr)
+                self.resting_card_key = card_key
+            card_origin = target.center() + (target.topLeft() - target.center()) * reveal_scale
+            painter.drawPixmap(card_origin, self.resting_card)
         painter.translate(target.center())
         painter.rotate(reveal_rotation)
         painter.scale(reveal_scale, reveal_scale)
         painter.translate(-target.center().x(), -target.center().y())
-        painter.drawPixmap(target.topLeft(), self.get_card_cache(side, scale))
+        if not resting:
+            painter.drawPixmap(target.topLeft(), card)
         if title_width > text_rect.width():
             painter.setPen(QColor("white"))
             painter.setFont(font)
@@ -532,13 +566,15 @@ class ProjectCoverTile(QWidget):
         super().update(*args)
         parent = self.parentWidget()
         if parent is not None and not self.isVisible():
-            parent.update(self.geometry())
+            rect = args[0].translated(self.pos()) if args and isinstance(args[0], QRect) else self.geometry()
+            parent.update(rect)
 
 class ProjectListRow(QWidget):
     def __init__(self, text, parent=None):
         super().__init__(parent)
         initialize_project_delete(self, None)
         self.hovered = False
+        self.search_match = False
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.row_layout = QHBoxLayout(self)
         self.label = QLabel(text)
@@ -549,9 +585,11 @@ class ProjectListRow(QWidget):
         effect.setColor(QColor(0, 0, 0, 150))
         effect.setOffset(0, 3)
         set_manual_shadow(self.label, effect)
-        self.reveal_effect = None
         self.reveal_started = 0.0
+        self.reveal_opacity = 1.0
         self.reveal_active = False
+        self._row_pixmap = None
+        self._row_pixmap_key = None
         self.apply_ui_scale()
 
     def apply_ui_scale(self):
@@ -566,10 +604,13 @@ class ProjectListRow(QWidget):
         effect = self.label.graphicsEffect()
         if isinstance(effect, FastDropShadowEffect):
             update_shadow_scale(self, scale)
+        self._row_pixmap = None
         self.update()
 
     def set_text(self, text):
         self.label.setText(text)
+        self._row_pixmap = None
+        self.update()
 
     def set_hovered(self, hovered):
         hovered = bool(hovered)
@@ -578,20 +619,16 @@ class ProjectListRow(QWidget):
             self.update()
 
     def start_reveal(self, delay=0.0):
-        if self.reveal_effect is None:
-            self.reveal_effect = QGraphicsOpacityEffect(self)
-            self.setGraphicsEffect(self.reveal_effect)
         self.reveal_started = time.perf_counter() + max(0.0, float(delay))
         self.reveal_active = True
-        self.reveal_effect.setOpacity(0.0)
-        self.reveal_effect.setEnabled(True)
+        self.reveal_opacity = 0.0
+        self.update()
         activate_ui_animation(self)
 
     def finish_reveal(self):
         self.reveal_active = False
-        if self.reveal_effect is not None:
-            self.reveal_effect.setOpacity(1.0)
-            self.reveal_effect.setEnabled(False)
+        self.reveal_opacity = 1.0
+        self.update()
 
     def delete_icon_rect(self):
         scale = widget_ui_scale(self)
@@ -602,15 +639,37 @@ class ProjectListRow(QWidget):
         active = advance_project_delete_hold(self, now)
         if self.reveal_active:
             linear = min(1.0, max(0.0, (now - self.reveal_started) / 0.22))
-            eased = 1.0 - math.pow(1.0 - linear, 3.0)
-            self.reveal_effect.setOpacity(eased)
+            self.reveal_opacity = 1.0 - math.pow(1.0 - linear, 3.0)
             if linear >= 1.0:
-                self.reveal_active = False
-                self.reveal_effect.setOpacity(1.0)
-                self.reveal_effect.setEnabled(False)
+                self.finish_reveal()
             else:
                 active = True
+                self.update()
         return active
+
+    def update(self, *args):
+        super().update(*args)
+        if self.parentWidget() is not None:
+            self.parentWidget().update(self.geometry())
+
+    def paint_row(self, painter, origin):
+        if self.reveal_opacity <= 0.0:
+            return
+        dpr = self.devicePixelRatioF()
+        key = (
+            self.size(), dpr, self.hovered, self.search_match, self.delete_hold_progress,
+            self.label.font().key(), self.label.graphicsEffect().isEnabled(), ACCENT_COLOR,
+        )
+        if self._row_pixmap is None or self._row_pixmap_key != key:
+            pixmap = QPixmap(self.size() * dpr)
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            self.render(pixmap, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+            self._row_pixmap = pixmap
+            self._row_pixmap_key = key
+        painter.setOpacity(self.reveal_opacity)
+        painter.drawPixmap(origin, self._row_pixmap)
+        painter.setOpacity(1.0)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -631,23 +690,49 @@ class ProjectListItem(QListWidgetItem):
         return self.sort_rank < other.sort_rank
 
 class ProjectListWidget(SmoothListWidget):
-    def paintEvent(self, event):
-        super().paintEvent(event)
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+
+    def is_scrolling(self):
+        return self.sc_timer.isActive() or self.sc_dragging or self.verticalScrollBar().isSliderDown()
+
+    def repaint_after_scroll(self):
         screen = getattr(self, "project_screen", None)
-        if screen is None or screen.combo_view.currentText() != "Cover View":
+        backdrop = getattr(screen.editor, "project_select_backdrop", None) if screen is not None else None
+        if backdrop is None or screen.item_move_animator.moves or backdrop.background_path():
+            super().repaint_after_scroll()
+
+    def paintEvent(self, event):
+        screen = getattr(self, "project_screen", None)
+        if screen is None or not hasattr(screen.editor, "project_select_backdrop"):
+            super().paintEvent(event)
             return
-        painter = QPainter(self.viewport())
-        painter.setClipRegion(event.region())
-        viewport_rect = event.rect()
+        cover_view = screen.combo_view.currentText() == "Cover View"
+        self.executeDelayedItemsLayout()
+        viewport = self.viewport()
+        painter = QPainter(viewport)
+        dirty_region = event.region()
+        backdrop = screen.editor.project_select_backdrop
+        backdrop.paint_background(painter, viewport)
         moves = screen.item_move_animator.moves
         moving = {widget for widget, _, _ in moves}
         for widget in screen.visible_project_widgets.values():
-            if isinstance(widget, ProjectCoverTile) and widget not in moving and widget.geometry().intersects(viewport_rect):
-                widget.paint_cover(painter, widget.geometry().topLeft())
+            if widget not in moving:
+                rect = self.visualItemRect(widget.list_item) if cover_view else screen.project_widget_rect(widget.list_item)
+                if dirty_region.intersects(rect):
+                    self.paint_project_item(painter, widget, rect.topLeft())
         for widget, _, _ in moves:
-            if isinstance(widget, ProjectCoverTile) and widget.geometry().intersects(viewport_rect):
-                widget.paint_cover(painter, widget.geometry().topLeft())
+            rect = widget.geometry()
+            if dirty_region.intersects(rect):
+                self.paint_project_item(painter, widget, rect.topLeft())
         painter.end()
+
+    def paint_project_item(self, painter, widget, origin):
+        if isinstance(widget, ProjectCoverTile):
+            widget.paint_cover(painter, origin)
+        else:
+            widget.paint_row(painter, origin)
 
 class ConfirmationDialog(QDialog):
     def __init__(self, parent, title, message, detail="", detail_bold=False):
@@ -811,9 +896,6 @@ class ProjectItemMoveAnimator(QObject):
                     primary_delta = delta_x if abs(delta_x) > 1.0 else delta_y
                     self.rotation_directions[widget] = 1.0 if primary_delta >= 0.0 else -1.0
             widget.setGeometry(start_rect.toRect())
-            if not isinstance(widget, ProjectCoverTile):
-                widget.show()
-                widget.raise_()
         self.scroll_origin = self.view.verticalScrollBar().value()
         self.started = time.perf_counter()
         activate_ui_animation(self)
@@ -851,8 +933,6 @@ class ProjectItemMoveAnimator(QObject):
                     start_rect.height() + (end_rect.height() - start_rect.height()) * eased,
                 )
                 widget.setGeometry(rect.toRect())
-                if not isinstance(widget, ProjectCoverTile):
-                    widget.raise_()
                 if isinstance(widget, ProjectCoverTile):
                     rotation = self.rotation_directions.get(widget, 0.0) * 3.5 * math.sin(math.pi * linear)
                     widget.set_sort_rotation(rotation)
@@ -884,25 +964,60 @@ class ProjectSelectBackdrop(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        self.paint_background(painter)
+        painter.end()
+
+    def background_path(self):
+        if float(getattr(self.editor, "background_opacity", 100)) > 0.0:
+            return getattr(getattr(self.editor, "timeline", None), "bg_image_path", None)
+        return None
+
+    def paint_background(self, painter, viewport=None):
         timeline = getattr(self.editor, "timeline", None)
-        painter.fillRect(self.rect(), timeline.col_bg if timeline is not None else QColor(30, 30, 35))
-        background_path = getattr(timeline, "bg_image_path", None)
-        opacity = max(0.0, min(1.0, float(getattr(self.editor, "background_opacity", 100)) / 100.0))
-        if background_path and opacity > 0.0:
-            key = (background_path, self.width(), self.height(), round(self.devicePixelRatioF(), 3))
-            if key != self._background_cache_key:
-                self._background_pixmap = load_scaled_display_pixmap(background_path, self, self.width(), self.height())
-                self._background_cache_key = key
-            pixmap = self._background_pixmap
-            if pixmap is not None:
-                painter.setOpacity(opacity)
-                painter.drawPixmap(
-                    QPointF(
-                        (self.width() - pixmap.width() / pixmap.devicePixelRatioF()) / 2.0,
-                        (self.height() - pixmap.height() / pixmap.devicePixelRatioF()) / 2.0,
-                    ),
-                    pixmap,
+        color = timeline.col_bg if timeline is not None else QColor(30, 30, 35)
+        background_path = self.background_path()
+        if not background_path:
+            painter.fillRect(painter.viewport(), color)
+            return
+
+        dpr = self.devicePixelRatioF()
+        opacity = min(1.0, float(getattr(self.editor, "background_opacity", 100)) / 100.0)
+        key = (background_path, self.size(), dpr, opacity, color.rgba())
+        if key != self._background_cache_key:
+            image = load_scaled_display_pixmap(background_path, self, self.width(), self.height())
+            background = QPixmap(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+            background.setDevicePixelRatio(dpr)
+            background.fill(color)
+            if image is not None:
+                background_painter = QPainter(background)
+                background_painter.setOpacity(opacity)
+                image_size = image.deviceIndependentSize()
+                position = QPointF(
+                    (self.width() - image_size.width()) / 2.0,
+                    (self.height() - image_size.height()) / 2.0,
                 )
+                background_painter.drawPixmap(position, image)
+                background_painter.end()
+            self._background_pixmap = background
+            self._background_cache_key = key
+
+        offset = self.mapFromGlobal(viewport.mapToGlobal(QPoint())) if viewport is not None else QPoint()
+        painter.drawPixmap(-offset, self._background_pixmap)
+
+class ProjectSelectPresenter(QOpenGLWidget):
+    def __init__(self, backdrop):
+        super().__init__(backdrop)
+        self.setFixedSize(1, 1)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        surface = self.format()
+        surface.setSwapInterval(1)
+        surface.setSamples(0)
+        self.setFormat(surface)
+        self.hide()
+
+    def paintGL(self):
+        painter = QPainter(self)
+        self.parentWidget().paint_background(painter, self)
         painter.end()
 
 def draw_project_search_highlight(painter, rect, scale):
@@ -967,7 +1082,7 @@ class ProjectSearchBar(SearchBar):
         center = view.visualItemRect(item).center().y() + scrollbar.value()
         target = center - view.viewport().height() * 0.5
         view.sc_target = float(max(scrollbar.minimum(), min(scrollbar.maximum(), target)))
-        view.sc_last_time = time.time()
+        view.sc_last_time = time.perf_counter()
         view.sc_timer.start()
         screen.schedule_visible_cover_update()
 
@@ -1145,6 +1260,10 @@ class StartScreen(QWidget):
         self.cover_reveal_timer = QTimer(self)
         self.cover_reveal_timer.setSingleShot(True)
         self.cover_reveal_timer.timeout.connect(self.start_next_cover_animation)
+        self.project_metadata_timer = QTimer(self)
+        self.project_metadata_timer.setSingleShot(True)
+        self.project_metadata_timer.setInterval(60)
+        self.project_metadata_timer.timeout.connect(self.update_hovered_project_metadata)
         self.project_preview_hover_path = None
         self.project_preview_hover_started = 0.0
         self.project_preview_attempted_path = None
@@ -1498,12 +1617,16 @@ class StartScreen(QWidget):
         ):
             return
         tile.cover_reveal_started = time.perf_counter()
+        tile.animate_reveal_transform = not self.list_widget.is_scrolling()
         self.active_cover_animations.add(tile)
         self.cover_enter_sound_counter += 1
         if self.cover_enter_sound_counter % 2 == 0:
             self.editor.play_project_cover_enter_sound()
 
     def update_cover_animations(self):
+        if self.visible_cover_timer.isActive():
+            self.visible_cover_timer.stop()
+            self.update_visible_covers()
         now = time.perf_counter()
         self.update_project_audio_preview(now)
         for tile in tuple(self.active_cover_animations):
@@ -1534,7 +1657,7 @@ class StartScreen(QWidget):
             except RuntimeError:
                 self.visible_cover_tiles.discard(tile)
 
-    def visible_project_range(self):
+    def visible_project_range(self, margin=None):
         item_count = self.list_widget.count()
         if not item_count:
             return 0, 0
@@ -1559,7 +1682,8 @@ class StartScreen(QWidget):
             else:
                 high = middle
         last = low
-        margin = self.cover_grid_columns if self.combo_view.currentText() == "Cover View" else 1
+        if margin is None:
+            margin = self.cover_grid_columns if self.combo_view.currentText() == "Cover View" else 1
         return max(0, first - margin), min(item_count, last + margin)
 
     def project_widget_for_item(self, item):
@@ -1577,10 +1701,10 @@ class StartScreen(QWidget):
         right = padding + max(1, int(round(10 * scale)))
         return rect.adjusted(padding, top, -right, -top)
 
-    def update_visible_project_widgets(self, keep_existing=False):
+    def update_visible_project_widgets(self, keep_existing=False, project_range=None):
         if self.project_list_loading:
             return set()
-        first, last = self.visible_project_range()
+        first, last = self.visible_project_range() if project_range is None else project_range
         visible_paths = set()
         cover_view = self.combo_view.currentText() == "Cover View"
         sort_mode = self.combo_sort.currentText()
@@ -1610,7 +1734,7 @@ class StartScreen(QWidget):
                 self.visible_project_widgets[path] = widget
                 widget.setGeometry(self.project_widget_rect(item))
                 if not cover_view:
-                    widget.show()
+                    widget.update()
                 if item is self.hovered_cover_item:
                     widget.set_hovered(True)
             elif not keep_existing:
@@ -1812,62 +1936,43 @@ class StartScreen(QWidget):
     def update_visible_covers(self):
         if self.project_list_loading or not self.list_widget.isVisible():
             return
-        self.update_visible_project_widgets(bool(self.item_move_animator.moves))
+        keep_existing = bool(self.item_move_animator.moves)
         if self.combo_view.currentText() != "Cover View":
+            self.update_visible_project_widgets(keep_existing)
             return
-        viewport = self.list_widget.viewport()
-        visible_rect = viewport.rect()
+        first, last = self.visible_project_range(margin=0)
+        item_count = self.list_widget.count()
+        margin = self.cover_grid_columns
+        self.update_visible_project_widgets(
+            keep_existing, (max(0, first - margin), min(item_count, last + margin)),
+        )
+        visible_rect = self.list_widget.viewport().rect()
         target_size = min(768, max(192, self.cover_grid_target_size))
         visible_tiles = set()
         reveal_tiles = []
         preload_tiles = []
         preload_tile_set = set()
-        columns = max(1, self.cover_grid_columns)
-        item_count = self.list_widget.count()
-        if item_count <= 0:
-            return
+        columns = max(1, margin)
 
         def item_rect(index):
             item = self.list_widget.item(index)
             return self.list_widget.visualItemRect(item) if item is not None else QRect()
 
-        low = 0
-        high = item_count
-        while low < high:
-            middle = (low + high) // 2
-            if item_rect(middle).bottom() < visible_rect.top():
-                low = middle + 1
-            else:
-                high = middle
-        first_visible_index = low
-        while first_visible_index < item_count and not item_rect(first_visible_index).intersects(visible_rect):
-            first_visible_index += 1
-        if first_visible_index >= item_count:
+        while first < last and not item_rect(first).intersects(visible_rect):
+            first += 1
+        if first == last:
             return
+        while not item_rect(last - 1).intersects(visible_rect):
+            last -= 1
 
-        low = first_visible_index
-        high = item_count
-        while low < high:
-            middle = (low + high) // 2
-            if item_rect(middle).top() <= visible_rect.bottom():
-                low = middle + 1
-            else:
-                high = middle
-        last_visible_index = low - 1
-        while last_visible_index >= first_visible_index and not item_rect(last_visible_index).intersects(visible_rect):
-            last_visible_index -= 1
-        if last_visible_index < first_visible_index:
-            return
-
-        first_index = max(0, first_visible_index - columns)
-        last_index = min(item_count, last_visible_index + columns + 1)
+        first_index = max(0, first - columns)
+        last_index = min(item_count, last + columns)
         for index in range(first_index, last_index):
             item = self.list_widget.item(index)
             tile = self.project_widget_for_item(item)
             if not isinstance(tile, ProjectCoverTile):
                 continue
-            item_rect = self.list_widget.visualItemRect(item)
-            if item_rect.intersects(visible_rect):
+            if self.list_widget.visualItemRect(item).intersects(visible_rect):
                 visible_tiles.add(tile)
                 reveal_tiles.append(tile)
             if tile not in preload_tile_set:
@@ -1934,24 +2039,37 @@ class StartScreen(QWidget):
             return
         previous = self.hovered_cover_item
         self.hovered_cover_item = item
+        animate = not self.list_widget.is_scrolling()
         if previous is not None:
             previous_tile = self.project_widget_for_item(previous)
-            if isinstance(previous_tile, (ProjectCoverTile, ProjectListRow)):
+            if isinstance(previous_tile, ProjectCoverTile):
+                previous_tile.set_hovered(False, animate)
+            elif isinstance(previous_tile, ProjectListRow):
                 previous_tile.set_hovered(False)
         if item is not None:
             tile = self.project_widget_for_item(item)
-            if isinstance(tile, (ProjectCoverTile, ProjectListRow)):
+            if isinstance(tile, ProjectCoverTile):
+                tile.set_hovered(True, animate)
+            elif isinstance(tile, ProjectListRow):
                 tile.set_hovered(True)
             path = item.data(Qt.ItemDataRole.UserRole)
             self.set_project_audio_preview_hover(path)
-            if path and hasattr(self.editor, "preview_metadata_for_path"):
-                self.editor.preview_metadata_for_path(path)
         else:
             self.set_project_audio_preview_hover(None)
-            if hasattr(self.editor, "clear_project_metadata_preview"):
-                self.editor.clear_project_metadata_preview()
+        self.project_metadata_timer.start()
+
+    def update_hovered_project_metadata(self):
+        if not self.isVisible():
+            return
+        path = self.project_preview_hover_path
+        if path:
+            self.editor.preview_metadata_for_path(path)
+        else:
+            self.editor.clear_project_metadata_preview()
 
     def update_project_hover_at_cursor(self, value=0):
+        if self.project_metadata_timer.isActive():
+            self.project_metadata_timer.start()
         viewport = self.list_widget.viewport()
         if not viewport.underMouse():
             self.update_cover_hover(None)
@@ -2242,6 +2360,7 @@ class StartScreen(QWidget):
         self.cover_resize_timer.stop()
         self.visible_cover_timer.stop()
         self.cover_reveal_timer.stop()
+        self.project_metadata_timer.stop()
         self.item_move_animator.finish()
         self.active_cover_animations.clear()
         self.pending_cover_animations.clear()

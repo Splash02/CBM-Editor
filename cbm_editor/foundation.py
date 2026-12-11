@@ -1023,13 +1023,14 @@ class CBMColorPickerDialog(QDialog):
 class ColorPickerButton(QPushButton):
     colorChanged = pyqtSignal(str)
 
-    def __init__(self, color_val, default_val=None, live_preview=True, parent=None):
+    def __init__(self, color_val, default_val=None, live_preview=True, parent=None, *, mute_when_disabled=False):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._color_val = color_val
         self.default_val = default_val if default_val is not None else color_val
         self.live_preview = live_preview
+        self.mute_when_disabled = mute_when_disabled
         self.update_appearance()
         self.apply_ui_scale()
 
@@ -1102,6 +1103,16 @@ class ColorPickerButton(QPushButton):
         pressed_hex = f"#{pressed:02x}{pressed:02x}{pressed:02x}"
         depth_hex = UI_THEME["button_depth"] if brightness == 60 else f"#{depth:02x}{depth:02x}{depth:02x}"
         text_hex = "#000000" if brightness > 180 else UI_THEME["text_primary"]
+        disabled_style = ""
+        if self.mute_when_disabled:
+            disabled_text = "#626262" if brightness > 180 else "#a0a0a0"
+            disabled_style = f"""
+                QPushButton:disabled {{
+                    background-color: {background_hex};
+                    border-bottom: 3px solid {depth_hex};
+                    color: {disabled_text};
+                }}
+            """
 
         self.setStyleSheet(scale_stylesheet_dimensions(f"""
             QPushButton {{
@@ -1127,6 +1138,7 @@ class ColorPickerButton(QPushButton):
                 padding: 4px 12px;
                 text-align: left;
             }}
+            {disabled_style}
         """, self.ui_scale()))
 
     def paintEvent(self, event):
@@ -1138,6 +1150,9 @@ class ColorPickerButton(QPushButton):
         qcol = QColor(hex_code)
         if not qcol.isValid():
             qcol = QColor("#FFFFFF")
+        if self.mute_when_disabled and not self.isEnabled():
+            tone = qcol.lightness()
+            qcol = QColor(tone, tone, tone)
 
         scale = self.ui_scale()
         swatch_w = max(13, int(round(26 * scale)))

@@ -62,7 +62,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.enable_backups = True
         self.disable_hold_collisions = False
         self.objects_follow_bpm_grid = True
-        self.delay_60ms_enabled = False
+        self.delay_60ms_enabled = True
         self.use_original_audio = False
         self.audio_backend = self.audio_engine.backend_name
         self.side_menu_opacity = 97
@@ -140,10 +140,15 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.save_io_lock = threading.Lock()
         
         self.setup_ui()
+        self.project_select_presenter = ProjectSelectPresenter(self.project_select_backdrop)
+        self.project_select_presenter.frameSwapped.connect(self.project_select_frame_swapped)
+        self._project_select_pointer_deadline = 0.0
         self.project_select_frame_timer = QTimer(self)
         self.project_select_frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.project_select_frame_timer.setInterval(max(1, int(round(1000 / max(60, TARGET_FPS)))))
-        self.project_select_frame_timer.timeout.connect(self.timeline.perform_frame_update)
+        frame_interval = max(1, int(round(1000 / max(60, TARGET_FPS))))
+        self._project_select_frame_interval = frame_interval
+        self.project_select_frame_timer.setInterval(frame_interval)
+        self.project_select_frame_timer.timeout.connect(self.advance_project_select_frame)
         self._view_transition_active = False
         self._view_transition_phase = ""
         self._view_transition_elapsed = 0.0
@@ -152,7 +157,8 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self._view_transition_action = None
         self._view_transition_curtain = ViewTransitionCurtain(self.centralWidget())
         self._view_transition_timer = QTimer(self)
-        self._view_transition_timer.setInterval(16)
+        self._view_transition_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._view_transition_timer.setInterval(frame_interval)
         self._view_transition_timer.timeout.connect(self.advance_view_transition)
         self._project_transition_loading = False
         self._project_transition_pending = False
@@ -165,6 +171,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.start_screen.load_projects()
         self.timeline.hide()
         self.sidebar_vis.hide()
+        self.project_select_presenter.show()
         self.update_ui_state()
         
         self.current_audio_filename = None
@@ -302,7 +309,10 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         if hasattr(self, 'background_playback_timer'):
             self.background_playback_timer.setInterval(interval)
         if hasattr(self, 'project_select_frame_timer'):
-            self.project_select_frame_timer.setInterval(interval)
+            self._project_select_frame_interval = interval
+            self.update_project_select_frame_interval()
+        if hasattr(self, '_view_transition_timer'):
+            self._view_transition_timer.setInterval(interval)
         self.update_fullscreen_idle_present_timer()
 
     def on_scale_screen_geometry_changed(self, *args):
@@ -512,6 +522,10 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
     def update_fullscreen_idle_present_timer(self):
         if not hasattr(self, 'fullscreen_idle_present_timer'):
             return
+        start_screen = getattr(self, 'start_screen', None)
+        if start_screen is not None and start_screen.isVisible():
+            self.fullscreen_idle_present_timer.stop()
+            return
         timeline = getattr(self, 'timeline', None)
         if timeline is not None and timeline.isVisible() and getattr(timeline, '_frame_updates_active', False):
             self.fullscreen_idle_present_timer.stop()
@@ -535,11 +549,43 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             not project_select_visible
             and self.sidebar_vis_viewport.display_mode == "Visualizer"
         )
-        if project_select_visible and self.isVisible() and not self.isMinimized():
+        project_select_active = project_select_visible and self.isVisible() and not self.isMinimized()
+        self.project_select_presenter.setVisible(project_select_active)
+        self.update_project_select_frame_interval()
+        if project_select_active:
             if not self.project_select_frame_timer.isActive():
                 self.project_select_frame_timer.start()
         else:
             self.project_select_frame_timer.stop()
+        self.update_fullscreen_idle_present_timer()
+
+    def update_project_select_frame_interval(self):
+        interval = self._project_select_frame_interval
+        if self.project_select_presenter.isVisible() and self.project_select_presenter.isValid():
+            interval = 2 * interval + 1
+        if self.project_select_frame_timer.interval() != interval:
+            self.project_select_frame_timer.setInterval(interval)
+
+    def project_select_frame_swapped(self):
+        if (
+            self.project_select_presenter.isVisible() and self.project_select_presenter.isValid()
+            and self.project_select_frame_timer.isActive()
+        ):
+            self.project_select_frame_timer.start(2 * self._project_select_frame_interval + 1)
+            self.advance_project_select_frame()
+
+    def advance_project_select_frame(self):
+        project_list = self.start_screen.list_widget
+        scrollbar = project_list.verticalScrollBar()
+        scroll_position = scrollbar.value()
+        self.timeline.perform_frame_update()
+        presenter = self.project_select_presenter
+        if (
+            presenter.isVisible() and presenter.isValid()
+            and scrollbar.value() == scroll_position
+            and (project_list.is_scrolling() or time.perf_counter() < self._project_select_pointer_deadline)
+        ):
+            presenter.update()
 
     def present_fullscreen_idle_frame(self):
         if not self.is_playing and self.isVisible():
@@ -575,6 +621,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
     def on_application_state_changed(self, state):
         if state != Qt.ApplicationState.ApplicationActive:
             self.clear_pressed_input_state()
+            self._project_select_pointer_deadline = 0.0
         self.update_fullscreen_idle_present_timer()
     
     def confirm_unsaved_changes(self, method="close"):
@@ -1024,7 +1071,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         QApplication.instance().setProperty("disable_tooltips", self.disable_tooltips)
         self.disable_hold_collisions = s_data.get("disable_hold_collisions", False)
         self.objects_follow_bpm_grid = s_data.get("objects_follow_bpm_grid", True)
-        self.delay_60ms_enabled = s_data.get("delay_60ms_enabled", False)
+        self.delay_60ms_enabled = s_data.get("delay_60ms_enabled", True)
         self.use_original_audio = s_data.get("use_original_audio", False)
         self.update_channel = s_data.get("update_channel", "Preview" if PREVIEW_VERSION else "Stable")
         if self.update_channel not in ("Stable", "Preview"):
@@ -1146,7 +1193,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
                 "disable_tooltips": getattr(self, 'disable_tooltips', False),
                 "disable_hold_collisions": getattr(self, 'disable_hold_collisions', False),
                 "objects_follow_bpm_grid": getattr(self, 'objects_follow_bpm_grid', True),
-                "delay_60ms_enabled": getattr(self, 'delay_60ms_enabled', False),
+                "delay_60ms_enabled": self.delay_60ms_enabled,
                 "use_original_audio": getattr(self, 'use_original_audio', False),
                 "audio_backend": self.audio_backend,
                 "update_channel": getattr(self, "update_channel", "Preview" if PREVIEW_VERSION else "Stable"),
@@ -1613,7 +1660,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
 
     def set_60ms_delay_enabled(self, enabled):
         enabled = bool(enabled)
-        if enabled == getattr(self, 'delay_60ms_enabled', False):
+        if enabled == self.delay_60ms_enabled:
             return
         delta_ms = 60 if enabled else -60
         shifted_current_chart = bool(
@@ -3028,6 +3075,20 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             QEvent.Type.WindowDeactivate,
         ):
             self.clear_pressed_input_state()
+        elif event_type in (QEvent.Type.MouseMove, QEvent.Type.Wheel):
+            presenter = getattr(self, 'project_select_presenter', None)
+            if (
+                presenter is not None and presenter.isVisible() and presenter.isValid()
+                and (obj is self.windowHandle() or isinstance(obj, QWidget) and obj.window() is self)
+            ):
+                if event_type == QEvent.Type.Wheel:
+                    if not self.start_screen.list_widget.is_scrolling():
+                        presenter.update()
+                else:
+                    now = time.perf_counter()
+                    if now >= self._project_select_pointer_deadline:
+                        presenter.update()
+                    self._project_select_pointer_deadline = now + 0.15
         elif event_type == QEvent.Type.MouseButtonPress:
             focus_widget = QApplication.focusWidget()
             if focus_widget and isinstance(focus_widget, (QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, CleanSpinBox, CleanDoubleSpinBox)):

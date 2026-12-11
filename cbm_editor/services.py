@@ -522,7 +522,6 @@ class AudioSynchronizerDialog(QDialog):
                 self.save_worker.wait()
             if self.save_progress_dialog:
                 self.save_progress_dialog.accept()
-                self.save_progress_dialog.deleteLater()
             self.save_worker = None
             self.save_temp_path = None
             self.save_offset_ms = None
@@ -544,7 +543,6 @@ class AudioSynchronizerDialog(QDialog):
         self.save_offset_ms = None
         if self.save_progress_dialog:
             self.save_progress_dialog.reject()
-            self.save_progress_dialog.deleteLater()
         self.save_progress_dialog = None
         self.spin_delay.setEnabled(True)
         self.btn_play.setEnabled(True)

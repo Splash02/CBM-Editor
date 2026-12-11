@@ -3,25 +3,25 @@
   "license": "GPL-2.0-or-later",
   "sources": {
     "ffmpeg": {
-      "version": "8.1.2",
-      "url": "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz",
-      "sha256": "464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c"
+      "version": "9.1",
+      "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+      "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
     },
     "x264": {
       "repository": "https://code.videolan.org/videolan/x264.git",
-      "commit": "3a21e97bf23676a0bf4616df8bc2207c9fd7b1d3"
+      "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
     },
     "libvpx": {
-      "version": "1.16.0",
-      "commit": "1024874c5919305883187e2953de8fcb4c3d7fa6",
-      "url": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.16.0.tar.gz",
-      "sha256": "7a479a3c66b9f5d5542a4c6a1b7d3768a983b1e5c14c60a9396edc9b649e015c"
+      "version": "1.17.0",
+      "commit": "6df3ec34557879fff673706f4a1d9fbd0f3a6f0e",
+      "url": "https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz",
+      "sha256": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a"
     },
     "dav1d": {
-      "version": "1.5.4",
-      "commit": "54706fc6bc0cdecab7e9593974a4039cc038fca7",
-      "url": "https://download.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz",
-      "sha256": "686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5"
+      "version": "1.5.5",
+      "commit": "6c7bee685677fd997a431302be4fea8ea4017606",
+      "url": "https://download.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz",
+      "sha256": "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"
     }
   },
   "build": {
@@ -63,14 +63,14 @@
   "artifacts": {
     "windows-x64": {
       "path": "windows-x64/cbm_video_tool.exe",
-      "sha256": "1549894e7a9c59fbb9bd6c82752d56dce6fdf703a4b9cc63da2803fc12be191b",
-      "size": 10476544,
+      "sha256": "432de1c65e6b251c11c9df8372b0a69818a916190d203ca0a683c19400270569",
+      "size": 10708480,
       "scan": "Microsoft Defender"
     },
     "linux-x86_64": {
       "path": "linux-x86_64/cbm_video_tool",
-      "sha256": "9a756ccc104ea8a783161b0ec58f08591e0a594cf0576998c2714cb3845ffb40",
-      "size": 10341544,
+      "sha256": "332e03387f4b21440fc54682fa59eb7945c859ed3e6f0f3763b550660d86b616",
+      "size": 10611072,
       "scan": "Microsoft Defender"
     }
   }
