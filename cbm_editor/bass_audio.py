@@ -10,7 +10,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from .audio import AudioError
+from .audio import AudioError, PlaybackClock
 
 BASS_OK = 0
 BASS_ERROR_UNKNOWN = -1
@@ -868,7 +868,7 @@ class BassMusicStream:
         self.volume = 1.0
         self._fft_buffer = (ctypes.c_float * 1024)()
         self._rms_level = ctypes.c_float()
-        self._visualizer_lock = threading.Lock()
+        self._visualizer_lock = threading.RLock()
         self._get_sample_data = self.engine._lib.BASS_ChannelGetData
         self._get_sample_level = self.engine._lib.BASS_ChannelGetLevelEx
         frequency = ctypes.c_float()
@@ -1014,7 +1014,9 @@ class BassEditorStream(BassMusicStream):
         self._ready_to_mix = False
         self._voices = []
         self._song_start_ms = 0.0
+        self._song_length_ms = super().get_length_ms()
         self._speed = 1.0
+        self._playback_clock = PlaybackClock()
 
     def set_speed(self, speed):
         super().set_speed(speed)
@@ -1025,6 +1027,7 @@ class BassEditorStream(BassMusicStream):
         if not super().seek_ms(position_ms):
             return False
         self._song_start_ms = super().get_position_ms()
+        self._playback_clock.reset(self._song_start_ms, time.perf_counter())
         return True
 
     def play_from_ms(self, position_ms=0.0, *, queue_notes=None):
@@ -1042,6 +1045,7 @@ class BassEditorStream(BassMusicStream):
             if queue_notes:
                 queue_notes()
             engine._check(engine._lib.BASS_ChannelPlay(self.mixer_handle, 0), "BASS_ChannelPlay(mixer)")
+            self._playback_clock.reset(self._song_start_ms, time.perf_counter())
         except Exception:
             self.stop()
             raise
@@ -1062,10 +1066,15 @@ class BassEditorStream(BassMusicStream):
         return self._song_start_ms + seconds * 1000.0 * self._speed
 
     def get_position_ms(self):
-        return min(self.get_length_ms(), self._song_position_ms(BASS_POS_BYTE))
+        return min(self._song_length_ms, self._song_position_ms(BASS_POS_BYTE))
 
     def get_playback_position_ms(self):
-        return self.get_position_ms()
+        raw_position = self.get_position_ms()
+        now = time.perf_counter()
+        if self._ready_to_mix or not self.mixer_handle or self.engine._lib.BASS_ChannelIsActive(self.mixer_handle) != BASS_ACTIVE_PLAYING:
+            self._playback_clock.reset(raw_position, now)
+            return raw_position
+        return min(self._song_length_ms, self._playback_clock.advance(raw_position, now, self._speed))
 
     def get_note_schedule_end_ms(self):
         return self._song_position_ms(BASS_POS_BYTE | BASS_POS_DECODE) + 60.0 * self._speed
@@ -1120,21 +1129,23 @@ class BassEditorStream(BassMusicStream):
         return voice
 
     def stop(self):
-        self._ready_to_mix = False
-        if not self.mixer_handle or self.engine._lib is None:
-            return
-        self.engine._lib.BASS_ChannelStop(self.mixer_handle)
-        self.engine._mix.BASS_Mixer_ChannelRemove(self.handle)
-        for voice in self._voices:
-            voice.stop()
-        self._voices.clear()
+        with self._visualizer_lock:
+            self._ready_to_mix = False
+            if not self.mixer_handle or self.engine._lib is None:
+                return
+            self.engine._lib.BASS_ChannelStop(self.mixer_handle)
+            self.engine._mix.BASS_Mixer_ChannelRemove(self.handle)
+            for voice in self._voices:
+                voice.stop()
+            self._voices.clear()
 
     def free(self):
-        if self.mixer_handle:
-            self.stop()
-            self.engine._lib.BASS_StreamFree(self.mixer_handle)
-            self.mixer_handle = 0
-        super().free()
+        with self._visualizer_lock:
+            if self.mixer_handle:
+                self.stop()
+                self.engine._lib.BASS_StreamFree(self.mixer_handle)
+                self.mixer_handle = 0
+            super().free()
 
 class BassDecodeStream:
     def __init__(self, engine, handle, path, mapped_file=None):

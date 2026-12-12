@@ -2721,6 +2721,8 @@ class TimelineInteractionMixin:
             if song_len > 0:
                 if getattr(self.editor, 'is_playing', False):
                     self.editor.is_playing = False
+                    gc.enable()
+                    self.editor.timeline_scrollbar.set_playback_paint_suspended(False)
                     self.editor.stop_music_playback()
                     self.editor.stop_all_hold_sounds()
                     if getattr(self.editor, 'sidebar_vis', None):

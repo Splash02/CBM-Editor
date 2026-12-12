@@ -101,8 +101,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.fullscreen_idle_present_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.fullscreen_idle_present_timer.timeout.connect(self.present_fullscreen_idle_frame)
         self.next_note_index = 0
-        self.last_scrollbar_update = 0.0
-        self.last_visualizer_submit = 0.0
+        self._next_visualizer_submit = 0.0
         self.last_visualizer_level_update = time.perf_counter()
         
         self.audio_start_ms = 0.0
@@ -137,6 +136,12 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self._save_snapshot_job = None
         self._save_wait_loop = None
         self._save_failures = 0
+        self._project_export_active = False
+        self._project_export_host = None
+        self._project_export_worker = None
+        self._project_export_pending = None
+        self._project_export_progress = None
+        QApplication.instance().aboutToQuit.connect(self.stop_project_export)
         self.save_io_lock = threading.Lock()
         
         self.setup_ui()
@@ -305,7 +310,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         set_target_fps(max(1, int(round(refresh_rate))))
         interval = max(1, int(round(1000.0 / refresh_rate)))
         if hasattr(self, 'timeline'):
-            self.timeline.idle_frame_timer.setInterval(interval)
+            self.timeline.set_frame_refresh_rate(refresh_rate)
         if hasattr(self, 'background_playback_timer'):
             self.background_playback_timer.setInterval(interval)
         if hasattr(self, 'project_select_frame_timer'):
@@ -518,6 +523,12 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             self.update_background_playback_timer()
             self.update_fullscreen_idle_present_timer()
             self.update_project_select_rendering()
+            if hasattr(self, 'timeline'):
+                if self.isMinimized():
+                    self.timeline.stop_frame_updates()
+                elif event.oldState() & Qt.WindowState.WindowMinimized:
+                    self.timeline.update()
+                    self.sidebar_vis.update()
 
     def update_fullscreen_idle_present_timer(self):
         if not hasattr(self, 'fullscreen_idle_present_timer'):
@@ -750,6 +761,8 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
                 worker.requestInterruption()
                 worker.wait()
         self.stop_music_playback(release=True)
+        if self.is_playing:
+            gc.enable()
         self.stop_all_hold_sounds()
         for sound in list(self.sounds.values()):
             sound.free()
@@ -884,14 +897,16 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.update()
 
     def ensure_ui_background_surface(self):
+        ui_bg_opacity = max(0, min(100, int(getattr(self, 'ui_bg_opacity', 0))))
+        source_path = getattr(self, 'ui_bg_source_path', None)
+        if not ui_bg_opacity or not source_path:
+            return None
         dpr = max(1.0, float(self.devicePixelRatioF()))
         scaled_size = (
             max(1, int(round(self.width() * dpr))),
             max(1, int(round(self.height() * dpr))),
         )
         background_value = get_ui_background_brightness(getattr(self, 'ui_brightness', 60))
-        ui_bg_opacity = max(0, min(100, int(getattr(self, 'ui_bg_opacity', 0))))
-        source_path = getattr(self, 'ui_bg_source_path', None)
         surface_signature = (
             scaled_size,
             round(dpr, 3),
@@ -905,24 +920,23 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         ):
             return self._cached_main_surface
 
-        if ui_bg_opacity > 0 and source_path:
-            if (
-                getattr(self, '_cached_main_bg_size', None) != scaled_size
-                or getattr(self, '_cached_main_bg_path', None) != source_path
-            ):
-                self._cached_main_bg_size = scaled_size
-                self._cached_main_bg_path = source_path
-                self._cached_main_bg = load_scaled_display_pixmap(
-                    source_path,
-                    self,
-                    self.width(),
-                    self.height(),
-                )
+        if (
+            getattr(self, '_cached_main_bg_size', None) != scaled_size
+            or getattr(self, '_cached_main_bg_path', None) != source_path
+        ):
+            self._cached_main_bg_size = scaled_size
+            self._cached_main_bg_path = source_path
+            self._cached_main_bg = load_scaled_display_pixmap(
+                source_path,
+                self,
+                self.width(),
+                self.height(),
+            )
 
         surface = QPixmap(scaled_size[0], scaled_size[1])
         surface.setDevicePixelRatio(dpr)
         surface.fill(QColor(background_value, background_value, background_value))
-        if ui_bg_opacity > 0 and getattr(self, '_cached_main_bg', None):
+        if self._cached_main_bg:
             surface_painter = QPainter(surface)
             surface_painter.setOpacity(ui_bg_opacity / 100.0)
             pixmap_dpr = self._cached_main_bg.devicePixelRatio()
@@ -941,7 +955,12 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         super().paintEvent(e)
         p = QPainter(self)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.drawPixmap(QPointF(0.0, 0.0), self.ensure_ui_background_surface())
+        background = self.ensure_ui_background_surface()
+        if background is not None:
+            p.drawPixmap(QPointF(), background)
+        else:
+            value = get_ui_background_brightness(getattr(self, 'ui_brightness', 60))
+            p.fillRect(e.rect(), QColor(value, value, value))
         p.end()
 
     def get_appdata_dir(self):
@@ -964,12 +983,18 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             return
         self.rpc_timer.stop()
         if self.rpc_worker:
-            self.rpc_worker.stop()
-            self.rpc_worker.deleteLater()
+            worker = self.rpc_worker
             self.rpc_worker = None
+            worker.finished.connect(worker.deleteLater)
+            if worker.isFinished():
+                worker.deleteLater()
+            else:
+                worker.stop()
         self.rpc = False
 
     def on_discord_rpc_connected(self):
+        if self.rpc_worker is None or self.sender() is not self.rpc_worker:
+            return
         self.rpc = True
         self.update_discord_presence()
 
@@ -3050,6 +3075,8 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         if sip.isdeleted(self) or sip.isdeleted(obj):
             return False
         event_type = event.type()
+        if getattr(self, '_project_export_active', False) and event_type in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            return False
         if event_type == QEvent.Type.KeyPress and isinstance(obj, QWidget) and obj.window() is self and not event.isAutoRepeat():
             focus_widget = QApplication.focusWidget()
             if not isinstance(focus_widget, (KeybindButton, QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, CleanSpinBox, CleanDoubleSpinBox)):
@@ -3197,7 +3224,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
              
              kb = getattr(self, 'current_keybinds', DEFAULT_KEYBINDS)
              pk = getattr(self, 'pressed_keys', set())
-             if check_keybind_match(kb.get("switch_meta_timing", "Tab"), event.key(), event.modifiers(), pk) and not event.isAutoRepeat():
+             if check_keybind_match_exact(kb.get("switch_meta_timing", "Tab"), event.key(), event.modifiers(), pk) and not event.isAutoRepeat():
                   if getattr(self, 'start_screen', None) and self.start_screen.isVisible():
                       return True
                   focus_widget = QApplication.focusWidget()

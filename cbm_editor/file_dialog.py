@@ -709,7 +709,7 @@ class NewProjectFolderDialog(QDialog):
         super().accept()
 
 class ProjectFolderDialog(QDialog):
-    def __init__(self, parent=None, title="Select Project Folder(s)", directory="", mode="directories"):
+    def __init__(self, parent=None, title="Select Project Folder(s)", directory="", mode="directories", *, embedded=False):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setModal(True)
@@ -782,7 +782,7 @@ class ProjectFolderDialog(QDialog):
         self.completion_model.setFilter(QDir.Filter.Dirs | QDir.Filter.NoDotAndDotDot)
         self.completion_model.setRootPath("")
         completer = QCompleter(self.completion_model, self.path_input)
-        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        completer.setCompletionMode(QCompleter.CompletionMode.InlineCompletion if embedded else QCompleter.CompletionMode.PopupCompletion)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive if sys.platform.startswith("win") else Qt.CaseSensitivity.CaseSensitive)
         self.path_input.setCompleter(completer)
         self.tree = SmoothTreeView(self.splitter)
@@ -1177,12 +1177,12 @@ def parse_file_filters(file_filter):
     return filters or [("All Files (*)", ["*"])]
 
 class FileSelectionDialog(ProjectFolderDialog):
-    def __init__(self, parent=None, title="", directory="", file_filter="", mode="open"):
+    def __init__(self, parent=None, title="", directory="", file_filter="", mode="open", *, embedded=False):
         self._file_filters = parse_file_filters(file_filter)
         self._editing_filename = False
         start, filename = initial_file_location(directory, mode)
         default_title = {"open": "Select File", "multiple": "Select Files", "save": "Save File", "directory": "Select Folder"}[mode]
-        super().__init__(parent, title or default_title, start, mode=mode)
+        super().__init__(parent, title or default_title, start, mode=mode, embedded=embedded)
         if self._file_mode:
             self.model.setNameFilters(self._file_filters[0][1])
             if filename:

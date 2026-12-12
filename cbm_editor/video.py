@@ -357,6 +357,21 @@ def install_video_message_filter():
     _previous_qt_message_handler = qInstallMessageHandler(_video_qt_message_handler)
     _video_message_filter_installed = True
 
+def mapped_nv12_planes(frame):
+    width, height = frame.width(), frame.height()
+    if frame.planeCount() < 2 or width <= 0 or height <= 0 or width % 2 or height % 2:
+        return None
+    y_stride, uv_stride = frame.bytesPerLine(0), frame.bytesPerLine(1)
+    if y_stride < width or uv_stride < width or uv_stride % 2:
+        return None
+    y_size, uv_size = frame.mappedBytes(0), frame.mappedBytes(1)
+    if y_size < (height - 1) * y_stride + width or uv_size < (height // 2 - 1) * uv_stride + width:
+        return None
+    y_bits, uv_bits = frame.bits(0), frame.bits(1)
+    if not y_bits or not uv_bits:
+        return None
+    return width, height, y_stride, uv_stride, y_size, uv_size, int(y_bits), int(uv_bits)
+
 class NV12FrameData:
     def __init__(self):
         self.width = 0
@@ -387,29 +402,27 @@ class NV12FrameData:
         if not frame.map(type(frame).MapMode.ReadOnly):
             return False
         try:
+            planes = mapped_nv12_planes(frame)
+            if planes is None:
+                return False
+            width, height, y_stride, uv_stride, y_size, uv_size, y_bits, uv_bits = planes
             with self.lock:
-                y_size = frame.mappedBytes(0)
-                uv_size = frame.mappedBytes(1)
-                y_bits = frame.bits(0)
-                uv_bits = frame.bits(1)
                 if len(self.y_data) != y_size:
                     self.y_data = bytearray(y_size)
                 if len(self.uv_data) != uv_size:
                     self.uv_data = bytearray(uv_size)
                 ctypes.memmove(
                     ctypes.addressof(ctypes.c_ubyte.from_buffer(self.y_data)),
-                    int(y_bits),
+                    y_bits,
                     y_size,
                 )
                 ctypes.memmove(
                     ctypes.addressof(ctypes.c_ubyte.from_buffer(self.uv_data)),
-                    int(uv_bits),
+                    uv_bits,
                     uv_size,
                 )
-                self.width = frame.width()
-                self.height = frame.height()
-                self.y_stride = frame.bytesPerLine(0)
-                self.uv_stride = frame.bytesPerLine(1)
+                self.width, self.height = width, height
+                self.y_stride, self.uv_stride = y_stride, uv_stride
                 try:
                     surface = frame.surfaceFormat()
                     color_space = surface.colorSpace().name
@@ -597,13 +610,11 @@ class VideoFrameWorker(QObject):
         if not frame.map(type(frame).MapMode.ReadOnly):
             return False
         try:
-            width = frame.width()
-            height = frame.height()
+            planes = mapped_nv12_planes(frame)
+            if planes is None:
+                return False
+            width, height, y_stride, uv_stride, y_size, uv_size, y_bits, uv_bits = planes
             size = (width, height)
-            y_size = frame.mappedBytes(0)
-            uv_size = frame.mappedBytes(1)
-            y_stride = frame.bytesPerLine(0)
-            uv_stride = frame.bytesPerLine(1)
             coefficients = self._coefficients(frame)
             if len(self.upload_y_data) != y_size:
                 self.upload_y_data = bytearray(y_size)
@@ -611,12 +622,12 @@ class VideoFrameWorker(QObject):
                 self.upload_uv_data = bytearray(uv_size)
             ctypes.memmove(
                 ctypes.addressof(ctypes.c_ubyte.from_buffer(self.upload_y_data)),
-                int(frame.bits(0)),
+                y_bits,
                 y_size,
             )
             ctypes.memmove(
                 ctypes.addressof(ctypes.c_ubyte.from_buffer(self.upload_uv_data)),
-                int(frame.bits(1)),
+                uv_bits,
                 uv_size,
             )
         finally:
@@ -665,7 +676,7 @@ class VideoFrameWorker(QObject):
             return False
         finally:
             try:
-                if self.native_gl is not None:
+                if current and self.native_gl is not None:
                     self.native_gl["pixel_store"](0x0CF2, 0)
             except Exception:
                 pass
@@ -1241,6 +1252,8 @@ class VideoPreviewController(QObject):
         self.set_enabled(False)
 
     def _preview_ready(self, result):
+        if self.preview_worker is None or self.sender() is not self.preview_worker:
+            return
         if Path(result.get("source", "")) != Path(self.source_path or ""):
             return
         self.playback_source_path = Path(result["output"])
@@ -1248,6 +1261,8 @@ class VideoPreviewController(QObject):
             self.sync_current(force=True)
 
     def _preview_failed(self, message):
+        if self.preview_worker is None or self.sender() is not self.preview_worker:
+            return
         self.preview_generation_failed = True
         if self.preview_progress_dialog is not None:
             self.preview_progress_dialog.show_error(message)
@@ -1257,18 +1272,21 @@ class VideoPreviewController(QObject):
                 self.sync_current(force=True)
 
     def _preview_finished(self):
+        if self.preview_worker is None or self.sender() is not self.preview_worker:
+            return
         worker = self.preview_worker
         self.preview_worker = None
         dialog = self.preview_progress_dialog
         self.preview_progress_dialog = None
         if dialog is not None and not self.preview_generation_failed:
             dialog.finish()
-        if worker is not None:
-            worker.deleteLater()
+        worker.deleteLater()
         if self.ready_for_transition():
             self.transition_ready.emit()
 
     def _media_status_changed(self, status):
+        if self.player is None or self.sender() is not self.player:
+            return
         if status.name in ("InvalidMedia", "EndOfMedia") and not self.media_ready:
             self.initialization_failed = True
             self.transition_ready.emit()
@@ -1283,10 +1301,13 @@ class VideoPreviewController(QObject):
         self.active_seek_position = None
         self.scrub_decoding = False
         self.continuous_scrub = False
-        self.player.pause()
-        QTimer.singleShot(0, lambda: self.sync_current(force=True))
+        player = self.player
+        player.pause()
+        QTimer.singleShot(0, lambda: self.sync_current(force=True) if self.player is player else None)
 
     def _media_error(self, error, message):
+        if self.player is None or self.sender() is not self.player:
+            return
         self.initialization_failed = True
         self.transition_ready.emit()
 
@@ -1295,6 +1316,8 @@ class VideoPreviewController(QObject):
         return bool(timeline is not None and float(timeline.current_time) < 0.0)
 
     def _frame_changed(self, packet):
+        if self.frame_worker is None or self.sender() is not self.frame_worker:
+            return
         if not self.enabled or self.sink is None or packet is None:
             return
         if (

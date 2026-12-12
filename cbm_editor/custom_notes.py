@@ -111,7 +111,7 @@ def default_custom_type(name="Type 1"):
         "color": "#FF4FA3",
         "connection_color": "#B52D73",
         "hitsound": "",
-        "syntax": "255,0,{time},1,0,{lane}",
+        "syntax": "",
         "lane_top_value": 0,
         "lane_bottom_value": 1,
         "lane_single_value": 0,
@@ -145,8 +145,7 @@ def normalize_custom_type(data):
         color = "#FF4FA3"
     if not re.fullmatch(r"#[0-9A-F]{6}", connection_color):
         connection_color = "#B52D73"
-    syntax_source = source["syntax"] if "syntax" in source else "255,0,{time},1,0,{lane}"
-    syntax = strip_custom_marker(syntax_source)
+    syntax = strip_custom_marker(source.get("syntax", ""))
     syntax = syntax.replace("{lane_x}", "255").replace("{lane_y}", "0").replace("{length}", "{end}")
     hitsound = str(source.get("hitsound") or "") if kind != "Compound" else ""
     return {

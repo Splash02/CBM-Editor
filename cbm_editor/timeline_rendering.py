@@ -266,25 +266,34 @@ class TimelineRenderingMixin:
             painter.drawRects(bars)
 
     def paintEvent(self, e):
-        self._frame_painted_since_swap = True
+        if self.editor.isMinimized() or getattr(self, '_drawing_gl_frame', False):
+            return
+        advance_playback = not self._frame_painted_since_swap or self._frame_swap_missing
+        start_screen = getattr(self.editor, "start_screen", None)
+        project_select_active = (
+            (start_screen is not None and start_screen.isVisible())
+            or not getattr(self.editor, "_project_video_visible", False)
+        )
+        editing = not project_select_active and not getattr(self.editor, 'is_loading_project', False)
+        if editing:
+            self.update_caches_if_needed()
+            if advance_playback and self.editor.is_playing:
+                self.editor.tick()
+        if not self.idle_frame_timer.isActive():
+            self.idle_frame_timer.start(max(1, round(2 * self._frame_interval * 1000)))
         if hasattr(self, "sc_timer") and self.sc_timer.isActive():
             self.sc_update_scroll()
             
-        p = QPainter(self)
+        if paint_gl_frame(self, self.draw_timeline_frame, editing, project_select_active):
+            self._frame_painted_since_swap = True
+
+    def draw_timeline_frame(self, p, editing, project_select_active):
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.fillRect(self.rect(), self.col_bg)
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         sf = getattr(self.editor, 'global_scale', 1.0)
         p.scale(sf, sf)
         w, h = self.width() / sf, self.height() / sf
-
-        start_screen_visible = (
-            hasattr(self.editor, "start_screen")
-            and self.editor.start_screen.isVisible()
-        )
-        project_select_active = start_screen_visible or not getattr(self.editor, "_project_video_visible", False)
 
         if self.bg_image_path:
             bg_opacity = getattr(self.editor, 'background_opacity', 100) / 100.0
@@ -315,10 +324,9 @@ class TimelineRenderingMixin:
                     target_h,
                 )
                 self.bg_source_pixmap_scaled_size = source_signature
-                self.bg_composite_cache.clear()
 
-            composite = self.bg_composite_cache.get(background_signature)
-            if composite is None:
+            if self.bg_pixmap_scaled_size != background_signature:
+                composite = None
                 source_pixmap = self.bg_source_pixmap_scaled
                 if source_pixmap:
                     composite = QPixmap(scaled_w, scaled_h)
@@ -341,33 +349,22 @@ class TimelineRenderingMixin:
                             QColor(30, 30, 35, preview_alpha),
                         )
                     composite_painter.end()
-                    self.bg_composite_cache[background_signature] = composite
-                    while len(self.bg_composite_cache) > 4:
-                        self.bg_composite_cache.pop(next(iter(self.bg_composite_cache)))
+                self.bg_pixmap_scaled = composite
+                self.bg_pixmap_scaled_size = background_signature
 
-            self.bg_pixmap_scaled = composite
-            self.bg_pixmap_scaled_size = background_signature
-
-            if self.bg_pixmap_scaled:
-                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-                source_rect = QRectF(
-                    0, 0,
-                    self.bg_pixmap_scaled.width(),
-                    self.bg_pixmap_scaled.height(),
-                )
-                p.drawPixmap(QRectF(0, 0, w, h), self.bg_pixmap_scaled, source_rect)
+        if self.bg_image_path and self.bg_pixmap_scaled:
+            p.drawPixmap(QRectF(0, 0, w, h), self.bg_pixmap_scaled, QRectF(self.bg_pixmap_scaled.rect()))
+        else:
+            p.fillRect(QRectF(0, 0, w, h), self.col_bg)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
-        if getattr(self.editor, 'is_loading_project', False) or project_select_active:
-            p.end()
+        if not editing:
             return
 
         video_controller = getattr(self.editor, "video_controller", None)
         if video_controller and video_controller.enabled:
             video_controller.paint(p, QRectF(0, 0, w, h))
 
-        self.update_caches_if_needed()
-        
         if self.beat_flash_intensity > 0.01:
             self.beat_flash_intensity *= 0.92
         else:
@@ -647,6 +644,7 @@ class TimelineRenderingMixin:
                 seg_boundaries = [self.beatmap.metadata.Offset]
 
             grid_opacity = getattr(self.editor, 'grid_opacity', 100) / 100.0
+            moving_grid = self.editor.is_playing
             grid_thickness = getattr(self.editor, 'grid_thickness', 1)
 
             sub_col = QColor(self.col_subbeat)
@@ -693,10 +691,11 @@ class TimelineRenderingMixin:
                         x = self.ms_to_x(t)
                         is_segment_start = abs(t - seg_offset) < 0.001
                         if 0 <= x <= w and (is_segment_start or abs(x - last_x) >= min_line_spacing):
+                            line_x = x if moving_grid else int(x)
                             if beat_flash > 0 and enable_beatflash:
-                                lines_flash.append(QLineF(int(x), 0, int(x), grid_y_bottom))
+                                lines_flash.append(QLineF(line_x, 0, line_x, grid_y_bottom))
                             else:
-                                lines_beat.append(QLineF(int(x), 0, int(x), grid_y_bottom))
+                                lines_beat.append(QLineF(line_x, 0, line_x, grid_y_bottom))
                                 
                             last_x = x
 
@@ -706,11 +705,12 @@ class TimelineRenderingMixin:
                             if sub_t >= 0:
                                 sub_x = self.ms_to_x(sub_t)
                                 if 0 <= sub_x <= w and abs(sub_x - last_x) >= min_line_spacing:
-                                    lines_subbeat.append(QLineF(int(sub_x), 0, int(sub_x), grid_y_bottom))
+                                    line_x = sub_x if moving_grid else int(sub_x)
+                                    lines_subbeat.append(QLineF(line_x, 0, line_x, grid_y_bottom))
                                     last_x = sub_x
                     t += beat_ms
 
-                p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, moving_grid)
                 if lines_subbeat:
                     p.setPen(sub_pen)
                     p.drawLines(lines_subbeat)
@@ -1501,9 +1501,10 @@ class TimelineRenderingMixin:
                         color = color.lighter(150)
                         circle_color = circle_color.lighter(150)
                     p.setPen(frame_pen(color, 3 * head_scale))
-                    p.drawLine(int(x), int(lane_0_y + (lane_1_y - lane_0_y) * (1 - anim_scale) * 0.5), 
-                               int(x), int(lane_1_y - (lane_1_y - lane_0_y) * (1 - anim_scale) * 0.5))
-                    
+                    line_x = x if self.editor.is_playing else int(x)
+                    inset = (lane_1_y - lane_0_y) * (1 - anim_scale) * 0.5
+                    p.drawLine(QLineF(line_x, int(lane_0_y + inset), line_x, int(lane_1_y - inset)))
+
                     if obj.is_instant_flip:
                          p.setBrush(event_white_color)
                     elif obj.is_toggle_center:
@@ -1522,7 +1523,7 @@ class TimelineRenderingMixin:
                              alpha = int(255 * (1.0 - (diff / 300.0)))
                              
                              p.setPen(QPen(QColor(255, 255, 255, alpha), 3))
-                             p.drawLine(int(x), int(lane_0_y), int(x), int(lane_1_y))
+                             p.drawLine(QLineF(x, int(lane_0_y), x, int(lane_1_y)))
                              
                              p.setBrush(QColor(255, 255, 255, alpha))
                              p.setPen(Qt.PenStyle.NoPen)
@@ -2770,7 +2771,6 @@ class TimelineRenderingMixin:
 
         self.draw_bookmarks(p, points_only=True)
         if not preview_visible:
-            p.end()
             return
 
         p.setPen(QPen(QColor(255, 255, 255, 200), 2))
@@ -2812,8 +2812,6 @@ class TimelineRenderingMixin:
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
             "PREVIEW",
         )
-
-        p.end()
 
     def get_brawl_preview_track(self, lookahead_visual_ms, segments):
         cache_key = (
@@ -3046,4 +3044,9 @@ class TimelineRenderingMixin:
         self._waveform_peak_levels = []
         self._waveform_peak_views = []
         self._waveform_peak_signature = None
+        self._waveform_frame_pixels = None
+        self._waveform_frame_buffer = None
+        self._waveform_frame_image = None
+        self._waveform_frame_columns = None
+        self._waveform_frame_key = None
         self.update()

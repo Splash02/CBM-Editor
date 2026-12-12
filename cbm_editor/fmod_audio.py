@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import AudioError
+from .audio import AudioError, PlaybackClock
 from .bass_audio import BassAudioEngine, _platform_key, _runtime_roots
 
 FMOD_LOOP_OFF = 0x1
@@ -421,33 +421,6 @@ class FmodSound(FmodPcmSound):
         else:
             self.handle = ctypes.c_void_p()
 
-class FmodPlaybackClock:
-    def __init__(self):
-        self.reset(0.0, 0.0)
-
-    def reset(self, position_ms, now):
-        self.position_ms = float(position_ms)
-        self.last_tick = float(now)
-        self.last_raw_ms = float(position_ms)
-        self.last_raw_tick = float(now)
-
-    def advance(self, raw_position_ms, now, speed):
-        elapsed_ms = max(0.0, (now - self.last_tick) * 1000.0)
-        advance_ms = elapsed_ms * speed
-        position_ms = self.position_ms + advance_ms
-        if raw_position_ms != self.last_raw_ms:
-            observation_ms = max(0.0, (now - self.last_raw_tick) * 1000.0)
-            weight = -math.expm1(-observation_ms / 200.0)
-            correction_ms = (raw_position_ms - position_ms) * weight
-            limit_ms = advance_ms * 0.1
-            position_ms += max(-limit_ms, min(limit_ms, correction_ms))
-            self.last_raw_ms = raw_position_ms
-            self.last_raw_tick = now
-        position_ms = min(position_ms, raw_position_ms + 50.0 * speed)
-        self.position_ms = max(self.position_ms, position_ms)
-        self.last_tick = now
-        return self.position_ms
-
 class FmodMusicStream(FmodPcmSound):
     def __init__(self, engine, handle, path):
         super().__init__(engine, handle)
@@ -456,7 +429,7 @@ class FmodMusicStream(FmodPcmSound):
         self.speed = 1.0
         self.channel = None
         self._position_frame = 0
-        self._playback_clock = FmodPlaybackClock()
+        self._playback_clock = PlaybackClock()
         self._dsp_start = 0
         self._dsp_position_ms = 0.0
         self._note_channels = []

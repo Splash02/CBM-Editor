@@ -9,6 +9,32 @@ from .timeline_interaction import TimelineInteractionMixin
 
 register_shared_globals(globals())
 
+class FrameClock:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.position = None
+        self.period_error = 0.0
+
+    def advance(self, reference_ms, interval_ms, speed=1.0):
+        if self.position is None or speed <= 0:
+            self.position = reference_ms
+            return reference_ms
+        expected = self.position + (interval_ms + self.period_error) * speed
+        error = (reference_ms - expected) / speed
+        if abs(error) > max(3.0 * interval_ms, 16.0):
+            self.reset()
+            self.position = reference_ms
+            return reference_ms
+        jitter = min(0.25 * interval_ms, 1.0)
+        drift = error - max(-jitter, min(jitter, error))
+        self.period_error = max(-0.5 * interval_ms, min(interval_ms, self.period_error + 0.006 * drift))
+        gain = min(0.25, 0.06 + 0.02 * abs(drift))
+        correction = max(-8.0, min(8.0, error - gain * drift))
+        self.position = max(self.position, reference_ms - correction * speed)
+        return self.position
+
 class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWidget):
     def __init__(self, editor):
         super().__init__()
@@ -166,8 +192,11 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self.idle_frame_timer = QTimer(self)
         self.idle_frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.idle_frame_timer.setSingleShot(True)
-        self.idle_frame_timer.setInterval(max(1, int(round(1000 / max(60, TARGET_FPS)))))
         self.idle_frame_timer.timeout.connect(self.idle_frame_update)
+        self.playback_clock = FrameClock()
+        self._scroll_clock = FrameClock()
+        self._frame_interval = 1.0 / max(1, TARGET_FPS)
+        self._frame_swap_missing = False
         self.frameSwapped.connect(self.frame_update)
 
         self.edge_scroll_speed = 0
@@ -196,7 +225,6 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self.bg_image_path = None
         self.bg_source_pixmap_scaled = None
         self.bg_source_pixmap_scaled_size = None
-        self.bg_composite_cache = {}
         self.bg_pixmap_scaled = None
         self.bg_pixmap_scaled_size = None
         self.load_background_image()
@@ -400,8 +428,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         menu = getattr(self, 'bookmark_menu', None)
         if menu is not None:
             menu.dismiss()
-        self.idle_frame_timer.stop()
-        self._frame_updates_active = False
+        self.stop_frame_updates()
         super().hideEvent(e)
         if hasattr(self.editor, 'update_fullscreen_idle_present_timer'):
             self.editor.update_fullscreen_idle_present_timer()
@@ -494,7 +521,6 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
             self.bg_image_path = None
             self.bg_source_pixmap_scaled = None
             self.bg_source_pixmap_scaled_size = None
-            self.bg_composite_cache.clear()
             self.bg_pixmap_scaled = None
             self.bg_pixmap_scaled_size = None
             if getattr(self.editor, 'background_opacity', 100) <= 0:
@@ -511,7 +537,6 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self.bg_image_path = None
         self.bg_source_pixmap_scaled = None
         self.bg_source_pixmap_scaled_size = None
-        self.bg_composite_cache.clear()
         self.bg_pixmap_scaled = None
         self.bg_pixmap_scaled_size = None
         self.update()
@@ -2513,19 +2538,35 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         else:
             self._rebuild_undo_chunks()
 
+    def stop_frame_updates(self):
+        self.idle_frame_timer.stop()
+        self._frame_updates_active = False
+        self._frame_painted_since_swap = False
+        self._frame_swap_missing = False
+        self.playback_clock.reset()
+        self._scroll_clock.reset()
+
     def frame_update(self):
-        if not self._frame_painted_since_swap:
+        if not self._frame_painted_since_swap or self.editor.isMinimized() or not self.isVisible():
             return
         self._frame_painted_since_swap = False
+        self._frame_swap_missing = False
         self.idle_frame_timer.stop()
         self.schedule_frame_update(self.perform_frame_update())
 
+    def set_frame_refresh_rate(self, refresh_rate):
+        self._frame_interval = 1.0 / refresh_rate
+        self.playback_clock.reset()
+        self._scroll_clock.reset()
+
     def idle_frame_update(self):
-        if self.isVisible():
+        if self.isVisible() and not self.editor.isMinimized():
+            if self._frame_painted_since_swap:
+                self._frame_swap_missing = True
             self.schedule_frame_update(self.perform_frame_update())
 
     def schedule_frame_update(self, needs_frame):
-        if not self.isVisible():
+        if not self.isVisible() or self.editor.isMinimized():
             return
         active = bool(self.editor.is_playing or needs_frame)
         if active != getattr(self, '_frame_updates_active', False):
@@ -2534,8 +2575,10 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
                 self.editor.update_fullscreen_idle_present_timer()
         if active:
             self.update()
-        else:
-            self.idle_frame_timer.start()
+        delay = self._frame_interval
+        if active and self.isValid() and not self._frame_swap_missing:
+            delay *= 2
+        self.idle_frame_timer.start(max(1, round(delay * 1000)))
 
     def perform_frame_update(self):
         popup = getattr(self, 'bookmark_popup', None)
@@ -2566,15 +2609,16 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         if start_screen and start_screen.isVisible():
             start_screen.update_cover_animations()
             return needs_frame
-        self.update_caches_if_needed()
+        if self.editor.is_playing:
+            self.editor.update_playback_controls()
+        else:
+            self.update_caches_if_needed()
         if (
             self._live_event_cache_dirty
             and (self.dragging_objects or getattr(self, 'dragging_bpm_tag', None))
             and time.perf_counter() - self._last_live_event_cache_time >= self.get_live_event_cache_interval()
         ):
             self.rebuild_live_event_cache()
-        if self.editor and self.editor.is_playing:
-            self.editor.tick()
         if self.edge_scroll_speed:
             needs_frame = True
             self.on_edge_scroll()
@@ -2587,9 +2631,19 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         self.last_frame_time = current_time
         
         if dt_ms <= 0 or dt_ms > 100:
+            self._scroll_clock.reset()
             return abs(self.target_time - self.current_time) > 0.1 or abs(self.target_zoom - self.zoom) > self.zoom * 0.00001
         
         dt_seconds = dt_ms / 1000.0
+        scroll_dt = dt_seconds
+        scrolling = self.target_time != self.current_time or self.target_zoom != self.zoom
+        if scrolling and not self._frame_swap_missing:
+            previous = self._scroll_clock.position
+            interval = self._frame_interval * 1000.0
+            position = self._scroll_clock.advance(current_time, interval)
+            scroll_dt = self._frame_interval if previous is None else (position - previous) / 1000.0
+        else:
+            self._scroll_clock.reset()
         smoothness_per_second = 15.0
         
         needs_repaint = False
@@ -2607,7 +2661,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
                         self.target_time = 0
                         needs_repaint = True
                 else: 
-                    self.target_time += diff * min(1.0, dt_seconds * spring_speed)
+                    self.target_time += diff * min(1.0, scroll_dt * spring_speed)
                     needs_repaint = True
             elif song_length_ms > 0 and self.target_time > song_length_ms:
                 diff = song_length_ms - self.target_time
@@ -2616,7 +2670,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
                         self.target_time = song_length_ms
                         needs_repaint = True
                 else: 
-                    self.target_time += diff * min(1.0, dt_seconds * spring_speed)
+                    self.target_time += diff * min(1.0, scroll_dt * spring_speed)
                     needs_repaint = True
 
         time_changed = False
@@ -2625,7 +2679,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         
         time_diff = self.target_time - self.current_time
         if abs(time_diff) > 0.1:
-            lerp_factor = min(1.0, smoothness_per_second * dt_seconds)
+            lerp_factor = min(1.0, smoothness_per_second * scroll_dt)
             self.current_time += time_diff * lerp_factor
             self.current_time = float(self.current_time) 
             time_changed = True
@@ -2641,7 +2695,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         
         zoom_diff = self.target_zoom - self.zoom
         if abs(zoom_diff) > self.zoom * 0.00001:
-            lerp_factor = min(1.0, smoothness_per_second * dt_seconds)
+            lerp_factor = min(1.0, smoothness_per_second * scroll_dt)
             self.zoom += zoom_diff * lerp_factor
             zoom_changed = True
             needs_repaint = True

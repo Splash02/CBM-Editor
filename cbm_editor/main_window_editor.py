@@ -3,10 +3,13 @@ from .install import *
 from .bass_audio import mp3_priming_ms
 import os
 import random
+import re
 import sys
 import uuid
 from PyQt6.QtCore import QEventLoop
-from PyQt6.QtWidgets import QProgressDialog, QMessageBox as QtMessageBox
+from PyQt6.QtWidgets import QProgressDialog
+
+from .file_dialog import FileSelectionDialog
 
 register_shared_globals(globals())
 
@@ -75,102 +78,114 @@ class MainWindowEditorMixin:
         if getattr(self, '_project_export_active', False):
             return
         self._project_export_active = True
+        host = EmbeddedPopupHost(self.centralWidget(), return_focus=QApplication.focusWidget())
+        host.closed.connect(self._project_export_closed)
+        self._project_export_host = host
         try:
-            self._export_project()
+            self._choose_project_export_destination()
         except Exception as error:
-            import traceback
-            traceback.print_exc()
-            if not sip.isdeleted(self):
-                QtMessageBox.critical(self, "Export Failed", f"Failed to export project:\n{error}")
-        finally:
-            self._project_export_active = False
+            self._show_project_export_result("Export Failed", str(error))
 
-    def _export_project(self):
-        if not hasattr(self, 'project_folder') or not self.project_folder:
-            dlg = QDialog(self)
-            scale = widget_global_scale(self)
-            dlg.setWindowTitle("Warning")
-            dlg.setModal(True)
-            dlg.setMinimumWidth(max(175, int(round(350 * scale))))
-            dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
-            layout = QVBoxLayout(dlg)
-            top_layout = QHBoxLayout()
-            icon_label = QLabel()
-            from PyQt6.QtWidgets import QStyle
-            icon_size = max(16, int(round(32 * scale)))
-            icon_pixmap = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning).pixmap(icon_size, icon_size)
-            icon_label.setPixmap(icon_pixmap)
-            icon_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-            top_layout.addWidget(icon_label)
-            lbl = QLabel("No project is currently loaded to export.")
-            lbl.setWordWrap(True)
-            top_layout.addWidget(lbl, stretch=1)
-            layout.addLayout(top_layout)
-            btn = QPushButton("OK")
-            btn.clicked.connect(dlg.accept)
-            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            layout.addWidget(btn)
-            apply_layout_scale(dlg, scale)
-            dlg.setFixedSize(max(int(round(350 * scale)), dlg.sizeHint().width()), dlg.sizeHint().height())
-            dlg.exec()
+    def _project_export_closed(self):
+        self._project_export_host = None
+        self._project_export_progress = None
+        self._project_export_active = False
+
+    def _show_project_export_result(self, title, message):
+        self._project_export_host.present(EmbeddedNoticeDialog(title, message, self))
+
+    def _choose_project_export_destination(self):
+        folder = getattr(self, 'project_folder', None)
+        if not folder:
+            self._show_project_export_result("Export Project", "Load a project before exporting.")
             return
 
-        title = "UnknownTitle"
-        artist = "UnknownArtist"
-        mapper = "UnknownMapper"
-        if hasattr(self, 'current_chart') and self.current_chart and hasattr(self.current_chart, 'metadata'):
-            title = getattr(self.current_chart.metadata, 'Title', title) or title
-            artist = getattr(self.current_chart.metadata, 'Artist', artist) or artist
-            mapper = getattr(self.current_chart.metadata, 'Creator', mapper) or mapper
-            
-        import re
-        safe_title = re.sub(r'[\\/*?:"<>|]', "", title)
-        safe_artist = re.sub(r'[\\/*?:"<>|]', "", artist)
-        safe_mapper = re.sub(r'[\\/*?:"<>|]', "", mapper)
-        
-        default_name = f"{safe_title} - {safe_artist} ({safe_mapper}).zip"
-        
-        if default_name == "UnknownTitle - UnknownArtist (UnknownMapper).zip":
-            default_name = f"{self.project_folder.name}.zip"
+        metadata = getattr(self.current_chart, 'metadata', None)
+        title, artist, mapper = (
+            re.sub(r'[\\/*?:"<>|\x00-\x1f]', '', str(getattr(metadata, key, '') or '')).strip()
+            for key in ('Title', 'Artist', 'Creator')
+        )
+        default_name = f"{folder.name}.zip"
+        if title or artist or mapper:
+            default_name = f"{title or 'UnknownTitle'} - {artist or 'UnknownArtist'} ({mapper or 'UnknownMapper'}).zip"
+        picker = FileSelectionDialog(
+            self, "Export Project", default_name, "ZIP File (*.zip)", mode="save", embedded=True
+        )
+        shell = EmbeddedDialogShell(picker, self._project_export_host)
+        self._project_export_host.present(shell, lambda result: self._project_export_destination_chosen(picker, folder, result))
 
-        out_path, _ = QFileDialog.getSaveFileName(self, "Export Project", default_name, "ZIP File (*.zip)")
-        if not out_path:
+    def _project_export_destination_chosen(self, picker, folder, result):
+        if result != QDialog.DialogCode.Accepted:
             return
-
-        if not out_path.endswith('.zip'):
-            out_path += '.zip'
-
-        if not self.wait_for_pending_saves() or sip.isdeleted(self):
-            return
-
-        worker = ProjectExportWorker(self.project_folder, out_path)
-        progress = ProjectExportProgressDialog(worker, self)
-        worker.progress_changed.connect(progress.setValue, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(progress.accept, Qt.ConnectionType.QueuedConnection)
-        application = QApplication.instance()
-        application.aboutToQuit.connect(worker.requestInterruption)
-        application.aboutToQuit.connect(worker.wait)
         try:
+            destination = Path(picker.selectedFiles()[0])
+            if destination.suffix.lower() != '.zip':
+                destination = destination.with_name(destination.name + '.zip')
+            if destination.is_dir():
+                raise IsADirectoryError(f"The destination is a folder: {destination}")
+            if destination.exists() or destination.is_symlink():
+                confirm = ConfirmationDialog(self, "Overwrite File", "Replace the existing file?", destination.name, detail_bold=True)
+                shell = EmbeddedDialogShell(confirm, self._project_export_host)
+                self._project_export_host.present(
+                    shell,
+                    lambda code: self._prepare_project_export(folder, destination) if code == QDialog.DialogCode.Accepted else None,
+                )
+            else:
+                self._prepare_project_export(folder, destination)
+        except Exception as error:
+            self._show_project_export_result("Export Failed", str(error))
+
+    def _prepare_project_export(self, folder, destination):
+        progress = ProjectExportProgressDialog(self)
+        self._project_export_progress = progress
+        self._project_export_pending = (folder, destination, self._save_failures)
+        self._project_export_host.present(progress)
+        if not self.has_pending_saves():
+            self._start_project_export()
+
+    def _start_project_export(self):
+        pending = self._project_export_pending
+        if pending is None:
+            return
+        self._project_export_pending = None
+        folder, destination, failures = pending
+        progress = self._project_export_progress
+        if failures != self._save_failures:
+            progress.show_result("Export Failed", "A pending beatmap save failed.")
+            return
+
+        try:
+            worker = ProjectExportWorker(folder, destination, self)
+            self._project_export_worker = worker
+            worker.progress_changed.connect(progress.set_progress, Qt.ConnectionType.QueuedConnection)
+            worker.finished.connect(self._finish_project_export, Qt.ConnectionType.QueuedConnection)
+            progress.start_export(worker)
             worker.start()
-            result = progress.exec()
-        finally:
+        except Exception as error:
+            self.stop_project_export()
+            progress.show_result("Export Failed", str(error))
+
+    def stop_project_export(self):
+        worker = getattr(self, '_project_export_worker', None)
+        if worker is not None:
+            self._project_export_worker = None
             worker.requestInterruption()
             worker.wait()
-            application.aboutToQuit.disconnect(worker.requestInterruption)
-            application.aboutToQuit.disconnect(worker.wait)
-            if not sip.isdeleted(progress):
-                worker.progress_changed.disconnect(progress.setValue)
-                worker.finished.disconnect(progress.accept)
-                progress.deleteLater()
             worker.deleteLater()
-        error = worker.error
-        if result != QDialog.DialogCode.Accepted or sip.isdeleted(self) or worker.cancelled or application.closingDown():
-            return
-        if error is not None:
-            QtMessageBox.critical(self, "Export Failed", f"Failed to export project:\n{error}")
-            return
 
-        QtMessageBox.information(self, "Export Success", f"Project exported successfully to:\n{out_path}")
+    def _finish_project_export(self):
+        worker = self.sender()
+        if worker is not self._project_export_worker:
+            return
+        self._project_export_worker = None
+        progress = self._project_export_progress
+        if worker.error is not None:
+            progress.show_result("Export Failed", worker.error)
+        elif worker.cancelled:
+            progress.show_result("Export Cancelled", "The export was cancelled.")
+        else:
+            progress.show_result("Export Complete", str(worker.destination))
+        worker.deleteLater()
 
     def load_project_from_path(self, folder_path: Path, keep_project_select=False):
         folder_path = self.resolve_nested_project_folder(folder_path)
@@ -1255,6 +1270,8 @@ class MainWindowEditorMixin:
         if not self._save_queue:
             if self._save_wait_loop is not None:
                 self._save_wait_loop.quit()
+            if getattr(self, '_project_export_pending', None) is not None:
+                self._start_project_export()
             return
         self._save_snapshot_job = self._save_queue.pop(0)
         QTimer.singleShot(0, self.capture_beatmap_save_snapshot)
@@ -2080,11 +2097,11 @@ class MainWindowEditorMixin:
             self._audio_waiting_for_zero = False
             self.stop_all_hold_sounds()
             self.is_playing = False
+            gc.enable()
             self.timeline_scrollbar.set_playback_paint_suspended(False)
             if hasattr(self, "video_controller"):
                 audio_ms = self.timeline.visual_to_audio_ms(self.timeline.current_time)
                 self.video_controller.pause(audio_ms)
-            gc.enable()
             if self.sidebar_vis:
                 self.sidebar_vis.set_active(False)
             self.timeline.update()
@@ -2098,17 +2115,18 @@ class MainWindowEditorMixin:
                 self.start_active_hold_sounds()
             
             self.is_playing = True
+            gc.disable()
             self.timeline_scrollbar.set_playback_paint_suspended(True)
             self.last_visualizer_level_update = time.perf_counter()
-            gc.disable()
+            self._next_visualizer_submit = 0.0
             self.timeline.update()
         self.update_background_playback_timer()
         self.update_fullscreen_idle_present_timer()
 
     def stop_and_reset(self):
         self.is_playing = False
-        self.timeline_scrollbar.set_playback_paint_suspended(False)
         gc.enable()
+        self.timeline_scrollbar.set_playback_paint_suspended(False)
         if self.sidebar_vis:
             self.sidebar_vis.set_active(False)
         
@@ -2176,6 +2194,7 @@ class MainWindowEditorMixin:
                 if self.current_playback_channel and new_pos_seconds >= 0:
                     self.start_song_at(playback_pos * 1000.0)
 
+                self.timeline.playback_clock.reset()
                 self.system_start_tick = time.perf_counter() * 1000.0
 
                 if self.is_playing:
@@ -2203,6 +2222,17 @@ class MainWindowEditorMixin:
              self._last_seg_off = seg_off
         self.update_add_bpm_button_text()
 
+    def update_playback_controls(self):
+        if self.gb_timing.isVisible():
+            self.update_add_bpm_button_text()
+        self.timeline_scrollbar.refresh_playback_handle()
+
+    def playback_frame_position(self, audio_ms, background):
+        if background or self._audio_waiting_for_zero or self.timeline._frame_swap_missing:
+            self.timeline.playback_clock.reset()
+            return audio_ms
+        return self.timeline.playback_clock.advance(audio_ms, self.timeline._frame_interval * 1000.0, self.playback_speed)
+
     def tick(self, background=False):
         if self.is_playing:
             if self.system_start_tick > 0:
@@ -2214,11 +2244,9 @@ class MainWindowEditorMixin:
                 if self.current_playback_channel and not self._audio_waiting_for_zero:
                     target_audio_pos = self.current_playback_channel.get_playback_position_ms()
 
+                target_audio_pos = self.playback_frame_position(target_audio_pos, background)
                 self.timeline.current_time = self.timeline.audio_to_visual_ms(target_audio_pos)
                 self.timeline.target_time = self.timeline.current_time
-                if not background and self.gb_timing.isVisible():
-                    self.update_add_bpm_button_text()
-
                 if self.is_playing and self._audio_waiting_for_zero and self.current_playback_channel:
                     audio_pos = self.timeline.visual_to_audio_ms(self.timeline.current_time)
                     if audio_pos >= 0:
@@ -2231,21 +2259,17 @@ class MainWindowEditorMixin:
                         except Exception:
                             self._audio_waiting_for_zero = True
 
-                if not background and now_ticks - self.last_scrollbar_update > 16.0:
-                    self.timeline_scrollbar.blockSignals(True)
-                    self.timeline_scrollbar.setValue(int(self.timeline.current_time))
-                    self.timeline_scrollbar.blockSignals(False)
-                    self.timeline_scrollbar.refresh_playback_handle()
-                    self.last_scrollbar_update = now_ticks
-
                 visual_end = self.timeline.get_visual_song_length()
-                if visual_end > 0 and self.timeline.current_time >= visual_end:
+                if visual_end > 0 and self.timeline.current_time >= visual_end and (
+                    not self.current_playback_channel
+                    or self.timeline.audio_to_visual_ms(self.current_playback_channel.get_position_ms()) >= visual_end
+                ):
                         self.timeline.current_time = visual_end
                         self.timeline.target_time = visual_end
                         self.is_playing = False
+                        gc.enable()
                         self.timeline_scrollbar.set_playback_paint_suspended(False)
                         self.update_fullscreen_idle_present_timer()
-                        gc.enable()
                         self.stop_music_playback()
                         self._audio_waiting_for_zero = False
                         self.stop_all_hold_sounds()
@@ -2266,8 +2290,8 @@ class MainWindowEditorMixin:
                  self.sidebar_vis.set_active(sidebar_visualizer_enabled)
                  visualizer_now = time.perf_counter() * 1000.0
                  visualizer_interval = 1000.0 / min(60, TARGET_FPS)
-                 if visualizer_now - self.last_visualizer_submit >= visualizer_interval:
-                     self.last_visualizer_submit = visualizer_now
+                 if visualizer_now + 2.0 >= self._next_visualizer_submit:
+                     self._next_visualizer_submit = max(visualizer_now, self._next_visualizer_submit + visualizer_interval)
                      if self.vis_worker:
                          self.vis_worker.request_analysis(
                              self.current_playback_channel,
@@ -2548,6 +2572,9 @@ class MainWindowEditorMixin:
         self.active_tails = still_active_tails
 
     def keyPressEvent(self, e: QKeyEvent):
+        if self._project_export_active:
+            e.accept()
+            return
         if isinstance(QApplication.focusWidget(), (QPlainTextEdit, QTextEdit)):
             e.ignore()
             return
@@ -2677,6 +2704,7 @@ class MainWindowEditorMixin:
                 if song_len > 0:
                     if self.is_playing:
                         self.is_playing = False
+                        gc.enable()
                         self.timeline_scrollbar.set_playback_paint_suspended(False)
                         self.update_fullscreen_idle_present_timer()
                         self.stop_music_playback()

@@ -7,6 +7,21 @@ from PyQt6.QtWidgets import QFrame, QGraphicsEffect, QGraphicsOpacityEffect, QSt
 
 register_shared_globals(globals())
 
+def paint_gl_frame(widget, draw, *args):
+    if getattr(widget, '_drawing_gl_frame', False) or widget.window().isMinimized() or not widget.isValid():
+        return False
+    widget._drawing_gl_frame = True
+    painter = QPainter()
+    try:
+        if not painter.begin(widget):
+            return False
+        draw(painter, *args)
+        return True
+    finally:
+        if painter.isActive():
+            painter.end()
+        widget._drawing_gl_frame = False
+
 class OutputSuppressor:
     def __enter__(self):
         return self
@@ -65,11 +80,12 @@ class TimingReadout(QWidget):
         group = self.parentWidget()
         surface = window.ensure_ui_background_surface()
         dpr = max(1.0, float(self.devicePixelRatioF()))
+        value = get_ui_background_brightness(getattr(window, 'ui_brightness', 60))
         origin = self.mapTo(window, QPoint())
         group_origin = QPoint(-self.x(), -self.y())
         signature = (
             self.width(), self.height(), dpr,
-            origin.x(), origin.y(), surface.cacheKey(),
+            origin.x(), origin.y(), surface.cacheKey() if surface is not None else value,
             group_origin.x(), group_origin.y(),
             group.width(), group.height(), widget_ui_scale(group),
         )
@@ -79,9 +95,10 @@ class TimingReadout(QWidget):
                 max(1, int(math.ceil(self.height() * dpr))),
             )
             background.setDevicePixelRatio(dpr)
-            background.fill(Qt.GlobalColor.transparent)
+            background.fill(QColor(value, value, value))
             background_painter = QPainter(background)
-            background_painter.drawPixmap(QPointF(-origin.x(), -origin.y()), surface)
+            if surface is not None:
+                background_painter.drawPixmap(QPointF(-origin.x(), -origin.y()), surface)
             background_painter.translate(group_origin)
             group.paint_background(background_painter)
             background_painter.end()
@@ -1716,7 +1733,6 @@ class BeatmapOverviewScrollBar(QScrollBar):
 
     def __init__(self, orientation, parent=None):
         super().__init__(orientation, parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.set_ui_scale(widget_ui_scale(self))
         self.setMouseTracking(True)
@@ -1747,23 +1763,33 @@ class BeatmapOverviewScrollBar(QScrollBar):
         self._overview_diagonal_buckets = {}
         self._overview_pixmap = None
         self._playback_paint_suspended = False
-        self._last_playback_handle_pixel = None
+        self._last_playback_handle_rect = None
 
     def set_playback_paint_suspended(self, suspended):
+        if not suspended:
+            self.sync_playback_value()
         self._playback_paint_suspended = bool(suspended)
-        self._last_playback_handle_pixel = None
+        self._last_playback_handle_rect = None
         self.update()
+
+    def sync_playback_value(self):
+        if self._playback_paint_suspended and self._timeline is not None:
+            with QSignalBlocker(self):
+                self.setValue(int(self._timeline.current_time))
 
     def refresh_playback_handle(self):
         if not self._playback_paint_suspended or self.direct_dragging:
             return
         handle = self.handle_rect()
+        previous = self._last_playback_handle_rect
         scale = self.devicePixelRatioF()
-        handle_pixels = (round(handle.left() * scale), round(handle.width() * scale))
-        if handle_pixels == self._last_playback_handle_pixel:
+        if previous is not None and previous.size() == handle.size() and round(previous.left() * scale) == round(handle.left() * scale):
             return
-        self._last_playback_handle_pixel = handle_pixels
-        self.update()
+        self._last_playback_handle_rect = handle
+        if previous is None:
+            self.update()
+        else:
+            self.update(previous.united(handle).toAlignedRect().adjusted(-2, -2, 2, 2))
 
     def set_ui_scale(self, scale):
         self._ui_scale = max(0.1, float(scale))
@@ -1798,7 +1824,10 @@ class BeatmapOverviewScrollBar(QScrollBar):
         visible_fraction = min(1.0, max(0.0, self.pageStep() / max(1.0, float(value_span))))
         handle_width = min(available, max(12.0, 14.0 * self._ui_scale, available * visible_fraction))
         travel = max(0.0, available - handle_width)
-        progress = (self.value() - self.minimum()) / float(value_span)
+        value = self.value()
+        if self._playback_paint_suspended and self._timeline is not None and not self.direct_dragging:
+            value = max(self.minimum(), min(self.maximum(), self._timeline.current_time))
+        progress = (value - self.minimum()) / float(value_span)
         handle_x = track.left() + travel * min(1.0, max(0.0, progress))
         return QRectF(handle_x, track.top(), handle_width, track.height())
 
@@ -2283,6 +2312,7 @@ class BeatmapOverviewScrollBar(QScrollBar):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self.sync_playback_value()
             self.direct_dragging = True
             self._drag_x = event.position().x()
             self._last_global_x = event.globalPosition().x()

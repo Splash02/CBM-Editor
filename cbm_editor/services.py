@@ -652,8 +652,7 @@ class SidebarVisualizerViewport(QWidget):
         reader = QImageReader(normalized_path)
         reader.setAutoTransform(True)
         if bytes(reader.format()).lower() == b"gif":
-            self.movie = QMovie(normalized_path)
-            self.movie.setCacheMode(QMovie.CacheMode.CacheAll)
+            self.movie = QMovie(normalized_path, parent=self)
             self.movie.frameChanged.connect(self.update)
             self.movie.start()
         else:
@@ -741,7 +740,9 @@ class SidebarVisualizer(QOpenGLWidget):
         self.update()
 
     def set_active(self, active):
-        if active and not self.active:
+        if active == self.active:
+            return
+        if active:
             self.last_anim_time = time.perf_counter()
         self.active = active
         if not active:
@@ -767,9 +768,8 @@ class SidebarVisualizer(QOpenGLWidget):
                 visibility_target.show()
 
     def needs_animation(self):
-        visibility_target = self._clip_viewport or self
         return (
-            not visibility_target.isHidden()
+            self.isVisible()
             and (
                 self.active
                 or max(self.bands, default=0.0) >= 0.0001
@@ -778,8 +778,6 @@ class SidebarVisualizer(QOpenGLWidget):
         )
 
     def animate(self):
-        visibility_target = self._clip_viewport or self
-        if visibility_target.isHidden(): return
         current_time = time.perf_counter()
         dt = current_time - self.last_anim_time
         self.last_anim_time = current_time
@@ -854,7 +852,9 @@ class SidebarVisualizer(QOpenGLWidget):
         return tuple(bars), tuple(peaks)
 
     def paintGL(self):
-        p = QPainter(self)
+        paint_gl_frame(self, self.draw_visualizer)
+
+    def draw_visualizer(self, p):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         window = self.window()
         dpr = max(1.0, float(self.devicePixelRatioF()))
@@ -871,7 +871,10 @@ class SidebarVisualizer(QOpenGLWidget):
             origin.y(),
             background_key,
         )
-        if self._background_cache_signature != background_signature:
+        if not window_background:
+            self._background_cache = None
+            self._background_cache_signature = None
+        elif self._background_cache_signature != background_signature:
             self._background_cache_signature = background_signature
             background_cache = QPixmap(background_signature[0], background_signature[1])
             background_cache.setDevicePixelRatio(dpr)
@@ -888,7 +891,11 @@ class SidebarVisualizer(QOpenGLWidget):
             self._background_cache = background_cache
 
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.drawPixmap(QPointF(0.0, 0.0), self._background_cache)
+        if self._background_cache is not None:
+            p.drawPixmap(QPointF(), self._background_cache)
+        else:
+            value = get_ui_background_brightness(getattr(window, "ui_brightness", 60))
+            p.fillRect(self.rect(), QColor(value, value, value))
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         p.setPen(Qt.PenStyle.NoPen)
         base_col = QColor(ACCENT_COLOR)
@@ -898,7 +905,6 @@ class SidebarVisualizer(QOpenGLWidget):
             p.drawRects(bar_rects)
         if peak_rects:
             p.drawRects(peak_rects)
-        p.end()
 
 class UpdateChecker(QThread):
     checked = pyqtSignal(str, str)
@@ -1340,9 +1346,9 @@ class VisualizerWorker(QThread):
         self.wait()
 
     def run(self):
-        while self.running:
+        while True:
             self.mutex.lock()
-            if self.pending_stream is None:
+            while self.running and self.pending_stream is None:
                 self.wait_cond.wait(self.mutex)
             
             if not self.running:
@@ -1639,6 +1645,61 @@ class EmbeddedNoticeDialog(EmbeddedPopupDialog):
         self.ensurePolished()
         self.setFixedWidth(max(180, int(round(380 * scale))))
         self.setFixedHeight(self.sizeHint().height())
+
+class ProjectExportProgressDialog(EmbeddedPopupDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.worker = None
+        self.complete = False
+        layout = QVBoxLayout(self)
+        self.configure_layout(layout)
+        self.title = self.title_label("Export Project")
+        layout.addWidget(self.title)
+        self.message = QLabel("Saving beatmaps…")
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        layout.addWidget(self.message)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        layout.addWidget(self.progress)
+        self.button = HoverButton("Cancel")
+        self.button.setEnabled(False)
+        self.button.clicked.connect(self.reject)
+        layout.addWidget(self.button)
+        scale = widget_global_scale(self)
+        apply_layout_scale(self, scale)
+        self.setFixedWidth(max(180, int(round(380 * scale))))
+
+    def start_export(self, worker):
+        self.worker = worker
+        self.message.setText("Creating ZIP archive…")
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.button.setEnabled(True)
+
+    def set_progress(self, value):
+        self.progress.setValue(value)
+
+    def show_result(self, title, message):
+        self.worker = None
+        self.complete = True
+        self.title.setText(title)
+        self.message.setText(message)
+        self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.progress.hide()
+        self.button.setText("OK")
+        self.button.setEnabled(True)
+        self.adjustSize()
+        self.parentWidget().position_dialog(self)
+        self.button.setFocus()
+
+    def reject(self):
+        if self.complete:
+            super().reject()
+        elif self.worker is not None and self.button.isEnabled():
+            self.worker.requestInterruption()
+            self.button.setEnabled(False)
+            self.message.setText("Cancelling export…")
 
 class ReleaseChangelogDialog(EmbeddedPopupDialog):
     def __init__(self, version, parent=None):

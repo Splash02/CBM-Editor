@@ -1016,9 +1016,7 @@ class ProjectSelectPresenter(QOpenGLWidget):
         self.hide()
 
     def paintGL(self):
-        painter = QPainter(self)
-        self.parentWidget().paint_background(painter, self)
-        painter.end()
+        paint_gl_frame(self, self.parentWidget().paint_background, self)
 
 def draw_project_search_highlight(painter, rect, scale):
     color = QColor(UI_THEME["accent"])

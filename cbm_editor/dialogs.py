@@ -15,7 +15,7 @@ from .video import (
 from PyQt6.QtCore import QEventLoop, QModelIndex, QRunnable, QThreadPool
 from PyQt6.QtGui import QCursor, QFont, QIntValidator
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QGraphicsColorizeEffect, QGraphicsOpacityEffect, QProgressDialog, QTextBrowser, QMessageBox as _QtMessageBox
+from PyQt6.QtWidgets import QGraphicsColorizeEffect, QGraphicsOpacityEffect, QTextBrowser, QMessageBox as _QtMessageBox
 
 register_shared_globals(globals())
 
@@ -384,6 +384,7 @@ class ProjectExportWorker(QThread):
         self.cancelled = False
 
     def run(self):
+        import stat
         import tempfile
         import zipfile
 
@@ -393,9 +394,9 @@ class ProjectExportWorker(QThread):
                 raise FileNotFoundError(f"Project folder does not exist: {self.project_folder}")
             if self.isInterruptionRequested():
                 raise InterruptedError()
-            descriptor, name = tempfile.mkstemp(prefix=f'.{self.destination.name}.', suffix='.tmp', dir=self.destination.parent)
-            os.close(descriptor)
+            descriptor, name = tempfile.mkstemp(prefix='.cbm-export-', suffix='.tmp', dir=self.destination.parent)
             temporary = Path(name)
+            os.close(descriptor)
             excluded = {os.path.normcase(os.path.realpath(path)) for path in (self.destination, temporary)}
             files = []
             total_size = 0
@@ -414,16 +415,18 @@ class ProjectExportWorker(QThread):
                     path = Path(root) / name
                     if os.path.normcase(os.path.realpath(path)) in excluded:
                         continue
-                    size = path.stat().st_size
-                    files.append((path, path.relative_to(self.project_folder)))
-                    total_size += size
+                    file_stat = path.stat()
+                    if stat.S_ISREG(file_stat.st_mode):
+                        files.append(path)
+                        total_size += file_stat.st_size
             completed = 0
             last_progress = -1
             with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
-                for path, archive_name in files:
+                for path in files:
                     if self.isInterruptionRequested():
                         raise InterruptedError()
-                    info = zipfile.ZipInfo.from_file(path, archive_name)
+                    archive_name = path.relative_to(self.project_folder)
+                    info = zipfile.ZipInfo.from_file(path, archive_name, strict_timestamps=False)
                     info.compress_type = zipfile.ZIP_DEFLATED
                     with path.open('rb') as source, archive.open(info, 'w', force_zip64=True) as output:
                         while True:
@@ -452,33 +455,6 @@ class ProjectExportWorker(QThread):
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
-
-
-class ProjectExportProgressDialog(QProgressDialog):
-    def __init__(self, worker, parent=None):
-        super().__init__('Exporting project...', '', 0, 100, parent)
-        self.worker = worker
-        self.setWindowTitle('Exporting Project')
-        self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.setWindowFlags(
-            self.windowFlags()
-            & ~Qt.WindowType.WindowCloseButtonHint
-            & ~Qt.WindowType.WindowContextHelpButtonHint
-        )
-        self.setCancelButton(None)
-        self.setAutoClose(False)
-        self.setAutoReset(False)
-        self.setMinimumDuration(0)
-
-    def reject(self):
-        if not self.worker.isRunning():
-            super().reject()
-
-    def closeEvent(self, event):
-        if self.worker.isRunning():
-            event.ignore()
-            return
-        super().closeEvent(event)
 
 
 class AudioConversionProgressDialog(QDialog):
@@ -887,10 +863,16 @@ class VideoConfigurationWindow(QDialog):
     def start_probe(self):
         if not self.video_path:
             return
-        self.probe_worker = VideoJobWorker("probe", self.project_folder, self.video_path, parent=self)
+        self.probe_worker = VideoJobWorker("probe", self.project_folder, self.video_path, parent=self.editor)
         self.probe_worker.job_ready.connect(self.probe_ready)
         self.probe_worker.job_failed.connect(self.probe_failed)
+        self.probe_worker.finished.connect(self.probe_finished)
+        self.probe_worker.finished.connect(self.probe_worker.deleteLater)
         self.probe_worker.start()
+
+    def probe_finished(self):
+        if self.sender() is self.probe_worker:
+            self.probe_worker = None
 
     def probe_ready(self, result):
         metadata = result["metadata"]
@@ -1057,7 +1039,7 @@ class VideoConfigurationWindow(QDialog):
             return
         if self.probe_worker and self.probe_worker.isRunning():
             self.probe_worker.requestInterruption()
-            self.probe_worker.wait(1000)
+            self.probe_worker = None
         controller = getattr(self.editor, "video_controller", None)
         if controller and self.preview_override_active:
             controller.restore_project_source()

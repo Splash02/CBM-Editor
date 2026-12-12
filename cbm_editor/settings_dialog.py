@@ -416,9 +416,9 @@ class BlurWorker(QThread):
         self.lock.unlock()
 
     def run(self):
-        while self.is_running:
+        while True:
             self.lock.lock()
-            if not self.requests:
+            while self.is_running and not self.requests:
                 self.cond.wait(self.lock)
             if not self.is_running:
                 self.lock.unlock()
@@ -934,7 +934,10 @@ class CustomNoteEditorDialog(QDialog):
         self.syntax_edit.insert("{" + token + "}")
 
     def update_syntax_preview(self):
-        template = mark_custom_template(self.syntax_edit.text())
+        template = strip_custom_marker(self.syntax_edit.text())
+        if not template:
+            self.syntax_preview.clear()
+            return
 
         def preview_line(logical_lane, lane_value):
             result = template.replace("{lane}", str(lane_value)).replace("{time}", "TIME").replace("{end}", "END")
