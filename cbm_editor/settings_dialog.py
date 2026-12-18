@@ -2311,9 +2311,9 @@ class SettingsDialog(QDialog):
         self.chk_disable_tooltips.setToolTip("Disable all hover tooltips globally")
         self.chk_disable_tooltips.setChecked(getattr(parent, 'disable_tooltips', False))
         
-        self.chk_disable_hold_collisions = QCheckBox("Disable Hold Collisions")
-        self.chk_disable_hold_collisions.setToolTip("Allows for the placement of notes within hold notes on the same lane (allows for many 4k patterns, as well as camera tech without blocking note placement)")
-        self.chk_disable_hold_collisions.setChecked(getattr(parent, 'disable_hold_collisions', False))
+        self.chk_disable_collisions = QCheckBox("Disable Collisions")
+        self.chk_disable_collisions.setToolTip("Allow notes to overlap")
+        self.chk_disable_collisions.setChecked(getattr(parent, 'disable_collisions', False))
 
         self.chk_objects_follow_bpm_grid = QCheckBox("Objects Follow BPM Grid")
         self.chk_objects_follow_bpm_grid.setToolTip("Keep objects on their relative grid positions when BPM tags are moved or changed")
@@ -2345,7 +2345,7 @@ class SettingsDialog(QDialog):
             self.chk_official_editor_values,
             self.chk_backups,
             self.chk_disable_tooltips,
-            self.chk_disable_hold_collisions,
+            self.chk_disable_collisions,
             self.chk_objects_follow_bpm_grid,
             self.chk_60ms_delay,
             self.chk_use_original_audio,
@@ -3045,6 +3045,7 @@ class SettingsDialog(QDialog):
             "play_pause": "Play / Pause",
             "jump_start": "Jump To Start",
             "jump_end": "Jump To End",
+            "create_bookmark": "Create Bookmark",
             "switch_meta_timing": "Metadata / Timing Tab",
             "toggle_settings": "Open / Close Settings",
             "toggle_metronome": "Toggle Metronome",
@@ -3066,6 +3067,7 @@ class SettingsDialog(QDialog):
             "play_pause": "Why are you looking at this tooltip? You know what this does.",
             "jump_start": "Moves the cursor to the start of the song",
             "jump_end": "Moves the cursor to the end of the song",
+            "create_bookmark": "Create a bookmark at the playhead",
             "triplet_toggle": "Notes snap to triplets. This means that there will be 3 notes in the space of 2, only works with even grid values",
             "grid_half": "Halve the current grid value when the result is a whole number within the allowed range",
             "grid_double": "Double the current grid value within the allowed range",
@@ -3087,7 +3089,7 @@ class SettingsDialog(QDialog):
             "modify_note_modifier": "Hold this and left click on a note to change it's modifier when applicable"
         }
 
-        for k in ["play_pause", "jump_start", "jump_end", "switch_meta_timing", "toggle_settings", "timeline_left", "timeline_right", "smooth_placement", "triplet_toggle", "grid_half", "grid_double", "toggle_metronome", "toggle_video_preview", "tab_note", "tab_brawl", "tab_event"]:
+        for k in ["play_pause", "jump_start", "jump_end", "create_bookmark", "switch_meta_timing", "toggle_settings", "timeline_left", "timeline_right", "smooth_placement", "triplet_toggle", "grid_half", "grid_double", "toggle_metronome", "toggle_video_preview", "tab_note", "tab_brawl", "tab_event"]:
             row = QHBoxLayout()
             label = LABEL_MAP.get(k, k.replace("_", " ").title())
             lbl_w = QLabel(label + ":")
@@ -3253,7 +3255,7 @@ class SettingsDialog(QDialog):
         self.set_double_click_reset(self.chk_auto_save, False)
         self.set_double_click_reset(self.chk_official_editor_values, False)
         self.set_double_click_reset(self.chk_backups, True)
-        self.set_double_click_reset(self.chk_disable_hold_collisions, False)
+        self.set_double_click_reset(self.chk_disable_collisions, False)
         self.set_double_click_reset(self.chk_objects_follow_bpm_grid, True)
         self.set_double_click_reset(self.chk_60ms_delay, False)
 
@@ -3666,8 +3668,8 @@ class SettingsDialog(QDialog):
     def get_disable_tooltips(self):
         return self.chk_disable_tooltips.isChecked()
         
-    def get_disable_hold_collisions(self):
-        return self.chk_disable_hold_collisions.isChecked()
+    def get_disable_collisions(self):
+        return self.chk_disable_collisions.isChecked()
 
     def get_objects_follow_bpm_grid(self):
         return self.chk_objects_follow_bpm_grid.isChecked()

@@ -861,6 +861,7 @@ class MainWindowEditorMixin:
              
         while self.list_bpm.count() < len(tps):
              item = QListWidgetItem()
+             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
              item.setSizeHint(QSize(1, max(30, int(round(42 * getattr(self, 'global_scale', 1.0))))))
              self.list_bpm.addItem(item)
 
@@ -874,7 +875,7 @@ class MainWindowEditorMixin:
              t = tp['time']
              bpm = tp['bpm']
              timestamp = format_editor_timestamp(t, include_milliseconds=True)
-             expected_text = f"{bpm} BPM  -  {timestamp}"
+             expected_text = f"{bpm} BPM  -  {timestamp}  -  {round_editor_milliseconds(t)} ms"
              
              if item.text() != expected_text:
                   item.setText(expected_text)
@@ -997,6 +998,51 @@ class MainWindowEditorMixin:
                   self.update_bpm_list()
                   self.timeline.update_scrollbar()
                   self.timeline.update()
+
+    def seek_to_milliseconds(self, time_ms):
+        if not self.current_chart:
+            return
+        length = self.current_chart.metadata.ActualAudioLength * 1000
+        if length > 0:
+            time_ms = min(time_ms, length)
+        self.timeline.current_time = self.timeline.audio_to_visual_ms(max(0, time_ms))
+        self.timeline.target_time = self.timeline.current_time
+        self.sync_audio_to_time()
+        self.timeline.update_scrollbar()
+        self.timeline.update()
+
+    def edit_bpm_time(self, row, time_ms):
+        chart = self.current_chart
+        if not chart or not 0 <= row < len(chart.timing_points):
+            return
+        points = chart.timing_points
+        point = points[row]
+        if point['time'] == time_ms:
+            return
+        if any(round_editor_milliseconds(other['time']) == time_ms for other in points if other is not point):
+            self.save_toast.show_message("A timing point already exists at this time.")
+            return
+        follow = self.timeline.capture_bpm_follow_state(point)
+        length = chart.metadata.ActualAudioLength * 1000
+        if length > 0 and time_ms + self.timeline.get_bpm_follow_max_offset(follow) > length:
+            self.save_toast.show_message("This would move a timing point or note past the end of the song.")
+            return
+        if row == 0 and not follow and chart.hit_objects and time_ms > min(obj.time for obj in chart.hit_objects):
+            self.save_toast.show_message("The first timing point must be at or before the first note.")
+            return
+
+        audio_ms = self.timeline.visual_to_audio_ms(self.timeline.current_time)
+        self.timeline.save_undo_state()
+        point['time'] = time_ms
+        if '_target_visual_time' in point:
+            point['_target_visual_time'] = time_ms
+        self.timeline.apply_bpm_follow_state(follow)
+        points.sort(key=lambda tp: tp['time'])
+        self.timeline._update_tps_cache(points)
+        self.mark_unsaved()
+        self.update_bpm_list()
+        self.list_bpm.setCurrentRow(points.index(point))
+        self.seek_to_milliseconds(audio_ms)
 
     def seek_to_bpm_point(self, item):
         tp = item.data(Qt.ItemDataRole.UserRole)

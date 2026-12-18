@@ -1,9 +1,9 @@
 from .foundation import *
 from . import foundation as foundation_module
 import weakref
-from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QModelIndex, QParallelAnimationGroup, QPropertyAnimation, QRect, QSignalBlocker, QVariantAnimation
-from PyQt6.QtGui import QPalette, QTransform
-from PyQt6.QtWidgets import QFrame, QGraphicsEffect, QGraphicsOpacityEffect, QStyleFactory, QTreeView
+from PyQt6.QtCore import QAbstractAnimation, QRegularExpression, QEasingCurve, QModelIndex, QParallelAnimationGroup, QPropertyAnimation, QRect, QSignalBlocker, QVariantAnimation
+from PyQt6.QtGui import QFontInfo, QPalette, QRegularExpressionValidator, QTransform
+from PyQt6.QtWidgets import QFrame, QGraphicsEffect, QGraphicsOpacityEffect, QStyleFactory, QStyleOptionViewItem, QTreeView
 
 register_shared_globals(globals())
 
@@ -42,11 +42,31 @@ def widget_ui_brightness(widget):
 def widget_ui_scale(widget):
     return widget_global_scale(widget)
 
+class MillisecondEdit(QLineEdit):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{0,9}"), self))
+        self.setFrame(False)
+        self.setStyleSheet(f"""
+            QLineEdit {{
+                padding: 0;
+                margin: 0;
+                background: transparent;
+                border: none;
+                border-radius: 0;
+                border-bottom: 1px solid {UI_THEME['accent']};
+            }}
+        """)
+
 class TimingReadout(QWidget):
+    seekRequested = pyqtSignal(int)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._timestamp = '00:00:000'
         self._milliseconds = '0 ms'
+        self._editor = None
+        self.setMouseTracking(True)
         self._scale = 1.0
         self._background_cache = None
         self._background_cache_signature = None
@@ -106,6 +126,50 @@ class TimingReadout(QWidget):
             self._background_cache_signature = signature
         painter.drawPixmap(QPointF(), self._background_cache)
 
+    def milliseconds_rect(self):
+        timestamp_font, font = self.text_fonts()
+        metrics = QFontMetrics(font)
+        width = min(self.width(), metrics.horizontalAdvance(self._milliseconds) + 10)
+        return QRect((self.width() - width) // 2, QFontMetrics(timestamp_font).height(), width, metrics.height())
+
+    def mouseMoveEvent(self, event):
+        over_ms = self.milliseconds_rect().contains(event.pos())
+        self.setCursor(Qt.CursorShape.IBeamCursor if over_ms else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event):
+        rect = self.milliseconds_rect()
+        if event.button() != Qt.MouseButton.LeftButton or not rect.contains(event.pos()) or self._editor:
+            return super().mousePressEvent(event)
+        editor = self._editor = MillisecondEdit(self)
+        editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        editor.setFont(self.text_fonts()[1])
+        width = min(self.width(), editor.fontMetrics().horizontalAdvance("000000000") + 10)
+        editor.setGeometry((self.width() - width) // 2, rect.top() - 2, width, rect.height() + 5)
+        editor.setText(self._milliseconds.removesuffix(" ms"))
+        editor.installEventFilter(self)
+        editor.show()
+        editor.setFocus()
+        editor.selectAll()
+        self.update()
+
+    def eventFilter(self, obj, event):
+        if obj is self._editor:
+            if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if event.key() == Qt.Key.Key_Escape:
+                    obj.clear()
+                else:
+                    obj.setModified(True)
+                obj.clearFocus()
+                return True
+            if event.type() == QEvent.Type.FocusOut:
+                self._editor = None
+                obj.deleteLater()
+                self.update()
+                if obj.isModified() and obj.text() and obj.hasAcceptableInput():
+                    self.seekRequested.emit(int(obj.text()))
+        return super().eventFilter(obj, event)
+
     def set_values(self, timestamp, milliseconds):
         if timestamp != self._timestamp or milliseconds != self._milliseconds:
             self._timestamp = timestamp
@@ -147,7 +211,8 @@ class TimingReadout(QWidget):
         painter.drawText(QRect(0, 0, self.width(), timestamp_height), Qt.AlignmentFlag.AlignCenter, self._timestamp)
         painter.setFont(milliseconds_font)
         painter.setPen(QColor('#333333' if widget_ui_brightness(self) > 180 else UI_THEME['text_secondary']))
-        painter.drawText(QRect(0, timestamp_height, self.width(), milliseconds_height), Qt.AlignmentFlag.AlignCenter, self._milliseconds)
+        if self._editor is None:
+            painter.drawText(QRect(0, timestamp_height, self.width(), milliseconds_height), Qt.AlignmentFlag.AlignCenter, self._milliseconds)
 
 class RoundedScrollBar(QScrollBar):
     def __init__(self, orientation, parent=None):
@@ -3322,6 +3387,87 @@ class SmoothListWidget(SmoothScrollMixin, HoverListWidget):
 
     def repaint_after_scroll(self):
         self.viewport().update()
+
+class TimingPointDelegate(QStyledItemDelegate):
+    timeEdited = pyqtSignal(int, int)
+
+    def text_layout(self, index, rect):
+        view = self.parent()
+        text = index.data()
+        label, separator, milliseconds = text.rpartition("  -  ")
+        prefix = label + separator
+        font = view.font()
+        metrics = QFontMetrics(font)
+        bounds = rect.adjusted(round(13 * widget_ui_scale(view)), 0, -6, 0)
+        width = metrics.horizontalAdvance(text)
+        if width > bounds.width():
+            font.setPixelSize(max(7, int(QFontInfo(font).pixelSize() * bounds.width() / width)))
+            metrics = QFontMetrics(font)
+        height = metrics.height() + 6
+        ms_rect = QRect(bounds.left() + metrics.horizontalAdvance(prefix), rect.y() + (rect.height() - height) // 2,
+                        metrics.horizontalAdvance(milliseconds) + 4, height)
+        return font, bounds, ms_rect, prefix
+
+    def paint(self, painter, option, index):
+        background = QStyleOptionViewItem(option)
+        self.initStyleOption(background, index)
+        background.text = ""
+        view = self.parent()
+        view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, background, painter, view)
+        font, bounds, _, prefix = self.text_layout(index, option.rect)
+        editing = view.state() == QAbstractItemView.State.EditingState and view.currentIndex() == index
+        painter.save()
+        painter.setClipRect(bounds)
+        painter.setFont(font)
+        painter.setPen(index.data(Qt.ItemDataRole.ForegroundRole).color())
+        painter.drawText(bounds, Qt.AlignmentFlag.AlignVCenter, prefix if editing else index.data())
+        painter.restore()
+
+    def createEditor(self, parent, option, index):
+        return MillisecondEdit(parent)
+
+    def setEditorData(self, editor, index):
+        editor.setText(str(round_editor_milliseconds(index.data(Qt.ItemDataRole.UserRole)['time'])))
+        editor.selectAll()
+
+    def updateEditorGeometry(self, editor, option, index):
+        font, bounds, rect, _ = self.text_layout(index, option.rect)
+        editor.setFont(font)
+        width = max(rect.width(), QFontMetrics(font).horizontalAdvance("0000000") + 8)
+        rect.setWidth(min(bounds.right() - rect.left() + 1, width))
+        editor.setGeometry(rect)
+
+    def setModelData(self, editor, model, index):
+        if editor.text():
+            self.timeEdited.emit(index.row(), int(editor.text()))
+
+class TimingPointList(SmoothListWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setItemDelegate(TimingPointDelegate(self))
+
+    def milliseconds_at(self, pos):
+        index = self.indexAt(pos)
+        if index.isValid():
+            _, _, rect, _ = self.itemDelegate().text_layout(index, self.visualRect(index))
+            if rect.contains(pos):
+                return self.item(index.row())
+        return None
+
+    def mouseMoveEvent(self, event):
+        cursor = Qt.CursorShape.IBeamCursor if self.milliseconds_at(event.pos()) else Qt.CursorShape.ArrowCursor
+        self.viewport().setCursor(cursor)
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            item = self.milliseconds_at(event.pos())
+            if item is not None:
+                self.setCurrentItem(item)
+                self.editItem(item)
+                return
+        super().mousePressEvent(event)
 
 class BookmarkTextEdit(SmoothScrollMixin, QTextEdit):
     def __init__(self, parent=None):

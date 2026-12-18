@@ -1153,7 +1153,7 @@ class TimelineInteractionMixin:
                 self.sync_structural_object_caches((to_remove,))
                 self.update()
 
-    def is_space_free(self, start_t, end_t, lane, ignore_obj=None, is_screamer=False, is_spam=False, is_brawl_hold_spam=False, is_freestyle=False, tail_lane=None, is_spike=False, ignore_notes=False, is_brawl=False, pending_events=None):
+    def is_space_free(self, start_t, end_t, lane, ignore_obj=None, is_screamer=False, is_spam=False, is_brawl_hold_spam=False, is_freestyle=False, tail_lane=None, is_spike=False, ignore_notes=False, is_brawl=False, pending_events=None, is_custom_event=False):
         if is_spam:
             return True
 
@@ -1194,8 +1194,7 @@ class TimelineInteractionMixin:
         elif is_freestyle:
             new_footprints.append((start_t, end_t, 2))
         else:
-            if not (getattr(self.editor, 'disable_hold_collisions', False) and end_t > start_t):
-                new_footprints.append((start_t, end_t, lane))
+            new_footprints.append((start_t, end_t, lane))
 
         centers = self.get_toggle_centers()
         if pending_events:
@@ -1250,11 +1249,16 @@ class TimelineInteractionMixin:
 
         margin = 1
         
+        allow_overlap = getattr(self.editor, 'disable_collisions', False) and not (is_brawl or is_brawl_hold_spam or ignore_notes or is_custom_event)
         candidates = self.get_objects_in_range(start_t - 5000, end_t + 5000) if hasattr(self, 'get_objects_in_range') else self.beatmap.hit_objects
         for obj in candidates:
             if obj in ignore_set: continue
             if self.is_custom_missing(obj): continue
+            obj_is_brawl = getattr(obj, 'is_brawl_hit', False) or getattr(obj, 'is_brawl_final', False) or getattr(obj, 'is_brawl_hold', False) or getattr(obj, 'is_brawl_spam', False)
             other_custom_type = self.get_custom_type_data(obj)
+            if allow_overlap and not obj_is_brawl and not obj.is_event:
+                if not other_custom_type or other_custom_type.get('kind') != 'Event':
+                    continue
             if other_custom_type is not None and not other_custom_type.get('collision', True): continue
             if other_custom_type is not None:
                 if ignore_notes:
@@ -1271,7 +1275,6 @@ class TimelineInteractionMixin:
                 continue
             if getattr(obj, 'is_spam', False): continue
             
-            obj_is_brawl = getattr(obj, 'is_brawl_hit', False) or getattr(obj, 'is_brawl_final', False) or getattr(obj, 'is_brawl_hold', False) or getattr(obj, 'is_brawl_spam', False)
             obj_is_brawl_all_lane = getattr(obj, 'is_brawl_hold', False) or getattr(obj, 'is_brawl_spam', False)
             
             is_obj_cop_hit = getattr(obj, 'is_brawl_hit', False) or getattr(obj, 'is_brawl_final', False)
@@ -1307,9 +1310,8 @@ class TimelineInteractionMixin:
                         if not is_freestyle and not getattr(obj, 'is_freestyle', False):
                             if lane in [-1, 2] and obj.lane in [-1, 2]:
                                 if allow_inside_overlap:
-                                    if not getattr(self.editor, 'disable_hold_collisions', False):
-                                        if abs(cop_time - hold_start) <= margin * 2: return False
-                                        if abs(cop_time - hold_end) <= margin * 2: return False
+                                    if abs(cop_time - hold_start) <= margin * 2: return False
+                                    if abs(cop_time - hold_end) <= margin * 2: return False
                                 else:
                                     return False
                 
@@ -1361,10 +1363,9 @@ class TimelineInteractionMixin:
                 body_start = obj.time + 1
                 body_end = max(obj.time, obj.end_time - 1)
                 if body_end >= body_start:
-                    if not getattr(self.editor, 'disable_hold_collisions', False):
-                        obj_footprints.append((body_start, body_end, obj.lane))
-                        if obj.is_spam and obj_pair is not None:
-                            obj_footprints.append((body_start, body_end, obj_pair))
+                    obj_footprints.append((body_start, body_end, obj.lane))
+                    if obj.is_spam and obj_pair is not None:
+                        obj_footprints.append((body_start, body_end, obj_pair))
                 
                 t_lane = obj.lane
                 obj_footprints.append((obj.end_time - margin, obj.end_time + margin, t_lane))
@@ -1377,8 +1378,7 @@ class TimelineInteractionMixin:
                 obj_footprints.append((obj.time - margin, obj.time + margin, s_lane))
                 obj_footprints.append((obj.end_time - margin, obj.end_time + margin, e_lane))
             else:
-                if not (getattr(self.editor, 'disable_hold_collisions', False) and obj_end > obj_start):
-                    obj_footprints.append((obj_start - margin, obj_end + margin, obj.lane))
+                obj_footprints.append((obj_start - margin, obj_end + margin, obj.lane))
             
             if (obj.is_hold or obj.is_spam or obj.is_brawl_hold or obj.is_brawl_spam or obj.is_screamer) and obj.lane in [-1, 2]:
                  obj_footprints = apply_split_to_footprints(obj_footprints, obj.time, obj.end_time, obj.lane)

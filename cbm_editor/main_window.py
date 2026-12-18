@@ -60,7 +60,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.enable_beatflash = True
         self.auto_save = False
         self.enable_backups = True
-        self.disable_hold_collisions = False
+        self.disable_collisions = False
         self.objects_follow_bpm_grid = True
         self.delay_60ms_enabled = True
         self.use_original_audio = False
@@ -1094,7 +1094,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.enable_backups = s_data.get("enable_backups", True)
         self.disable_tooltips = s_data.get("disable_tooltips", False)
         QApplication.instance().setProperty("disable_tooltips", self.disable_tooltips)
-        self.disable_hold_collisions = s_data.get("disable_hold_collisions", False)
+        self.disable_collisions = s_data.get("disable_collisions", False)
         self.objects_follow_bpm_grid = s_data.get("objects_follow_bpm_grid", True)
         self.delay_60ms_enabled = s_data.get("delay_60ms_enabled", True)
         self.use_original_audio = s_data.get("use_original_audio", False)
@@ -1216,7 +1216,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
                 "auto_save": getattr(self, 'auto_save', False),
                 "enable_backups": getattr(self, 'enable_backups', True),
                 "disable_tooltips": getattr(self, 'disable_tooltips', False),
-                "disable_hold_collisions": getattr(self, 'disable_hold_collisions', False),
+                "disable_collisions": self.disable_collisions,
                 "objects_follow_bpm_grid": getattr(self, 'objects_follow_bpm_grid', True),
                 "delay_60ms_enabled": self.delay_60ms_enabled,
                 "use_original_audio": getattr(self, 'use_original_audio', False),
@@ -1950,7 +1950,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             self.enable_backups = dialog.get_backups()
             self.disable_tooltips = dialog.get_disable_tooltips()
             QApplication.instance().setProperty("disable_tooltips", self.disable_tooltips)
-            self.disable_hold_collisions = dialog.get_disable_hold_collisions()
+            self.disable_collisions = dialog.get_disable_collisions()
             self.objects_follow_bpm_grid = dialog.get_objects_follow_bpm_grid()
             self.set_60ms_delay_enabled(dialog.get_60ms_delay())
             self.use_original_audio = dialog.get_use_original_audio()
@@ -2165,6 +2165,7 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
             self.btn_del_bpm.setEnabled(has_chart)
             self.inp_bpm.setEnabled(has_chart)
             self.list_bpm.setEnabled(has_chart)
+            self.timing_readout.setEnabled(has_chart)
             self.btn_tab_meta.setEnabled(has_chart)
             self.btn_tab_timing.setEnabled(has_chart)
         if hasattr(self, 'btn_resources'):
@@ -2489,9 +2490,11 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
         self.timing_layout.addWidget(self.lbl_timing_title)
         
         self.timing_readout = TimingReadout()
+        self.timing_readout.seekRequested.connect(self.seek_to_milliseconds)
         self.timing_layout.addWidget(self.timing_readout)
         
-        self.list_bpm = SmoothListWidget()
+        self.list_bpm = TimingPointList()
+        self.list_bpm.itemDelegate().timeEdited.connect(self.edit_bpm_time)
         self.list_bpm.setProperty("syncHoverOnScroll", True)
         self.list_bpm.setUniformItemSizes(True)
         self.list_bpm.setSpacing(3)
@@ -3087,6 +3090,13 @@ class MainWindow(MainWindowEditorMixin, QMainWindow):
                 if parts and event.key() == get_key(parts[-1]) and check_keybind_match_exact(binding, event.key(), event.modifiers(), pressed_keys):
                     if not getattr(self, 'start_screen', None) or not self.start_screen.isVisible():
                         self.open_settings()
+                        event.accept()
+                        return True
+                binding = keybinds.get("create_bookmark", DEFAULT_KEYBINDS["create_bookmark"])
+                parts = parse_keybind(binding)
+                if parts and event.key() == get_key(parts[-1]) and check_keybind_match_exact(binding, event.key(), event.modifiers(), pressed_keys):
+                    if self.current_chart and not self.start_screen.isVisible() and self._flyout_panel is None:
+                        self.timeline.create_bookmark()
                         event.accept()
                         return True
         if event_type == QEvent.Type.ContextMenu and isinstance(obj, QScrollBar):

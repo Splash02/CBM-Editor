@@ -348,10 +348,11 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
         menu.closed.connect(lambda: setattr(self, 'bookmark_menu', None) if self.bookmark_menu is menu else None)
         menu.open_animated()
 
-    def create_bookmark(self, x):
+    def create_bookmark(self, x=None):
         if not self.beatmap:
             return
-        time_ms = max(0, int(round(self.x_to_audio_ms(x))))
+        time_ms = self.get_timeline_audio_time(self.current_time) if x is None else round(self.x_to_audio_ms(x))
+        time_ms = max(0, time_ms)
         existing = next((bookmark for bookmark in self.beatmap.bookmarks if bookmark['time'] == time_ms), None)
         if existing is not None:
             self.open_bookmark_popup(existing)
@@ -1712,6 +1713,7 @@ class TimelineWidget(TimelineRenderingMixin, TimelineInteractionMixin, QOpenGLWi
             lane,
             ignore_obj=ignore_obj,
             is_freestyle=lane == -2,
+            is_custom_event=type_data.get('kind') == 'Event',
         )
 
     def add_compound_time(self, start_ms, value, unit):

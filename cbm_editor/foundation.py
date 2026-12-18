@@ -581,6 +581,7 @@ DEFAULT_KEYBINDS = {
     "play_pause": "Space",
     "jump_start": "Shift+Space",
     "jump_end": "Ctrl+Space",
+    "create_bookmark": "Ctrl+B",
     "switch_meta_timing": "Tab",
     "toggle_settings": "None",
     "invert_scroll": False,
